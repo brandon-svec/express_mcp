@@ -103,7 +103,7 @@ function attr (span, key) {
 }
 
 describe('Agent telemetry', () => {
-  it('emits CHAIN → LLM / TOOL / escalation / LLM hierarchy', async () => {
+  it('emits AGENT → LLM / TOOL / escalation / LLM hierarchy', async () => {
     const { engine, exported } = createTelemetryEngine();
     const registry = new ToolRegistry({
       telemetryEngine: engine,
@@ -151,16 +151,17 @@ describe('Agent telemetry', () => {
     await engine.shutdown();
 
     assert.deepStrictEqual(exported.map((s) => s.name), [
-      'gen_ai.generateContent',
+      'generate-response',
       'mcp.tool.echo',
-      'gen_ai.generateContent',
+      'generate-response',
       'mcp.tool.request_tools',
-      'gen_ai.generateContent',
+      'generate-response',
       'agent.process_message',
     ]);
 
     const chain = exported[5];
-    assert.strictEqual(attr(chain, 'openinference.span.kind').stringValue, 'CHAIN');
+    assert.strictEqual(attr(chain, 'openinference.span.kind').stringValue, 'AGENT');
+    assert.strictEqual(attr(chain, 'langfuse.observation.type').stringValue, 'agent');
     assert.strictEqual(attr(chain, 'mcp.session_id').stringValue, 'sess-1');
     assert.strictEqual(attr(chain, 'agent.escalated').boolValue, true);
     assert.strictEqual(attr(chain, 'agent.escalation_reason').stringValue, 'need other');
@@ -179,14 +180,42 @@ describe('Agent telemetry', () => {
 
     const expectedRound0 = [{ role: 'user', parts: [{ text: 'go' }] }];
     assert.deepStrictEqual(JSON.parse(attr(chain, 'input.value').stringValue), expectedRound0);
-    assert.deepStrictEqual(JSON.parse(attr(llm0, 'input.value').stringValue), expectedRound0);
+    const llm0Input = JSON.parse(attr(llm0, 'input.value').stringValue);
+    assert.strictEqual(llm0Input[0].role, 'system');
+    assert.match(llm0Input[0].content, /^narrow\n\nMCP CAPABILITIES/);
+    assert.deepStrictEqual(llm0Input.slice(1), [{ role: 'user', content: 'go' }]);
+    assert.strictEqual(attr(llm0, 'gen_ai.operation.name').stringValue, 'generateContent');
+
+    // Output: assistant tool_calls; ids carry into the next round's input.
+    const llm0Output = JSON.parse(attr(llm0, 'output.value').stringValue);
+    assert.deepStrictEqual(llm0Output, {
+      role: 'assistant',
+      content: null,
+      tool_calls: [{
+        id: 'call_0',
+        type: 'function',
+        function: { name: 'echo', arguments: '{"message":"hi"}' },
+      }],
+    });
+    const llm1Input = JSON.parse(attr(llm1, 'input.value').stringValue);
+    assert.deepStrictEqual(llm1Input.slice(1, 3), [
+      { role: 'user', content: 'go' },
+      llm0Output,
+    ]);
+    assert.strictEqual(llm1Input[3].role, 'tool');
+    assert.strictEqual(llm1Input[3].tool_call_id, 'call_0');
+    assert.strictEqual(llm1Input[3].name, 'echo');
+    assert.deepStrictEqual(JSON.parse(attr(llm2, 'output.value').stringValue), {
+      role: 'assistant',
+      content: 'done',
+    });
     assert.match(attr(llm0, 'gen_ai.system_instruction').stringValue, /^narrow\n\nMCP CAPABILITIES/);
     assert.match(attr(llm0, 'gen_ai.system_instruction').stringValue, /AVAILABLE/);
     assert.match(attr(llm2, 'gen_ai.system_instruction').stringValue, /^full\n\nMCP CAPABILITIES/);
     assert.isFalse(/AVAILABLE/.test(attr(llm2, 'gen_ai.system_instruction').stringValue));
   });
 
-  it('records ephemeralPrefix and prior history on CHAIN and LLM input.value', async () => {
+  it('records ephemeralPrefix and prior history on agent and LLM input.value', async () => {
     const { engine, exported } = createTelemetryEngine();
     const history = new InMemoryHistoryStore({ windowMinutes: 60 });
     const registry = new ToolRegistry({ telemetryEngine: engine });
@@ -239,13 +268,17 @@ describe('Agent telemetry', () => {
     );
 
     const turn2Llms = exported.filter(
-      (s) => s.name === 'gen_ai.generateContent' && s.parentSpanId === chains[1].spanId,
+      (s) => s.name === 'generate-response' && s.parentSpanId === chains[1].spanId,
     );
     assert.strictEqual(turn2Llms.length, 2);
-    assert.deepStrictEqual(
-      JSON.parse(attr(turn2Llms[0], 'input.value').stringValue),
-      turn2Round0Expected,
-    );
+    const turn2Round0Messages = [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'first' },
+      { role: 'user', content: `${prefix}again` },
+    ];
+    const turn2Round0Input = JSON.parse(attr(turn2Llms[0], 'input.value').stringValue);
+    assert.strictEqual(turn2Round0Input[0].role, 'system');
+    assert.deepStrictEqual(turn2Round0Input.slice(1), turn2Round0Messages);
     const turn2Round1Expected = [
       { role: 'user', parts: [{ text: 'hello' }] },
       { role: 'model', parts: [{ text: 'first' }] },
@@ -264,10 +297,26 @@ describe('Agent telemetry', () => {
         }],
       },
     ];
-    assert.deepStrictEqual(
-      JSON.parse(attr(turn2Llms[1], 'input.value').stringValue),
-      turn2Round1Expected,
-    );
+    const turn2Round1Input = JSON.parse(attr(turn2Llms[1], 'input.value').stringValue);
+    assert.strictEqual(turn2Round1Input[0].role, 'system');
+    assert.deepStrictEqual(turn2Round1Input.slice(1), [
+      ...turn2Round0Messages,
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{
+          id: 'call_0',
+          type: 'function',
+          function: { name: 'echo', arguments: '{"message":"hi"}' },
+        }],
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call_0',
+        name: 'echo',
+        content: '{"result":{"echoed":"hi"}}',
+      },
+    ]);
     assert.deepStrictEqual(adapter.generateParams[2].contents, turn2Round1Expected);
   });
 
@@ -307,7 +356,7 @@ describe('Agent telemetry', () => {
     assert.ok(chain);
     assert.strictEqual(attr(chain, 'agent.self_corrections').intValue, '1');
 
-    const llms = exported.filter((s) => s.name === 'gen_ai.generateContent');
+    const llms = exported.filter((s) => s.name === 'generate-response');
     assert.strictEqual(llms.length, 2);
   });
 });

@@ -57,17 +57,19 @@ W3C `traceparent` stitches host APM spans and ExpressMcp GenAI spans into a sing
 ```
 [SERVER]  POST /mcp                              ← host / Express auto-instrumentation (not this library)
  └── [TOOL] mcp.tool.{name}_agent_ask            ← express_mcp (MCP tools/call)
-      └── [CHAIN] agent.process_message          ← express_mcp (OpenInference CHAIN)
-           ├── [LLM] gen_ai.generateContent      ← express_mcp (one per model round)
+      └── [AGENT] agent.process_message          ← express_mcp (OpenInference AGENT)
+           ├── [LLM] generate-response           ← express_mcp (one per model round)
            ├── [TOOL] mcp.tool.kb_search         ← express_mcp (inner agent tool call)
            ├── [TOOL] mcp.tool.request_tools     ← express_mcp (escalation)
-           └── [LLM] gen_ai.generateContent      ← …
+           └── [LLM] generate-response           ← …
                 └── [DB] flexsearch.search       ← host instrumentation under the tool (not this library)
 ```
 
-Direct `tools/call` on a domain tool (no agent) still emits a single TOOL span under the inbound `traceparent`. Direct `getAgent().processMessage(...)` (no MCP `agent_ask`) starts at the CHAIN.
+Direct `tools/call` on a domain tool (no agent) still emits a single TOOL span under the inbound `traceparent`. Direct `getAgent().processMessage(...)` (no MCP `agent_ask`) starts at the AGENT span.
 
-**This library emits CHAIN, LLM, and TOOL spans** (including synthetic `mcp.tool.request_tools` for escalation). Host HTTP/DB spans nest in the **same** `traceId` when they propagate `traceparent`. LLM and TOOL children are siblings under the CHAIN (tools are not nested under LLM spans).
+**This library emits AGENT, LLM, and TOOL spans** (including synthetic `mcp.tool.request_tools` for escalation). Host HTTP/DB spans nest in the **same** `traceId` when they propagate `traceparent`. LLM and TOOL children are siblings under the AGENT span (tools are not nested under LLM spans).
+
+Span names are stable and low-cardinality (no ids, rounds, or model names in the name); per-call detail lives in attributes such as `agent.round` and `gen_ai.request.model`. Backends that filter or build dashboards by name can rely on `agent.process_message`, `generate-response`, and `mcp.tool.<name>`.
 
 ### Why LLM spans need extra care
 
@@ -193,9 +195,9 @@ Tool spans become children of that parent (`traceId` preserved, `parentSpanId` =
 
 ### In-process agent
 
-`getAgent().processMessage(...)` emits a CHAIN span `agent.process_message` with `mcp.session_id` set to the history key. Pass `options.meta.traceparent` to parent that CHAIN under an upstream span. Each `adapter.generate` round emits a child LLM span `gen_ai.generateContent`. Nested tool calls and `request_tools` escalations are TOOL siblings of those LLM spans under the same CHAIN. Paths with no inbound `traceparent` (e.g. Telegram bots) start a new root CHAIN.
+`getAgent().processMessage(...)` emits an AGENT span `agent.process_message` with `mcp.session_id` set to the history key. Pass `options.meta.traceparent` to parent that span under an upstream span. Each `adapter.generate` round emits a child LLM span `generate-response`. Nested tool calls and `request_tools` escalations are TOOL siblings of those LLM spans under the same AGENT span. Paths with no inbound `traceparent` (e.g. Telegram bots) start a new root AGENT span.
 
-When callers use MCP `tools/call` on `{name}_agent_ask`, `ToolRegistry.executeTool` writes the TOOL span’s `traceparent` into the execution context before `AgentTool` forwards it into `processMessage`, so the tree is inbound → TOOL `mcp.tool.{name}_agent_ask` → CHAIN → LLM / inner TOOL.
+When callers use MCP `tools/call` on `{name}_agent_ask`, `ToolRegistry.executeTool` writes the TOOL span’s `traceparent` into the execution context before `AgentTool` forwards it into `processMessage`, so the tree is inbound → TOOL `mcp.tool.{name}_agent_ask` → AGENT → LLM / inner TOOL.
 
 Manual Phoenix verification uses constructor config only — for example `telemetry: { enabled: true, protocol: 'http/protobuf', endpoint: 'https://app.phoenix.arize.com/s/<space>', headers: { Authorization: 'Bearer …', 'x-project-name': '…' } }`. ExpressMcp does not read `OTEL_EXPORTER_OTLP_*`. Do not use `phx-project-name` — Phoenix ignores it and spans land in `default`.
 
@@ -233,11 +235,12 @@ curl -X POST http://localhost:3000/mcp \
 | `auth.sub` | Authenticated JWT `sub` when present (kept even when `user.id` is host-supplied) |
 | `error.message` / `error.code` | On failure |
 
-### CHAIN (`agent.process_message`)
+### AGENT (`agent.process_message`)
 
 | Attribute | Description |
 | --- | --- |
-| `openinference.span.kind` | `"CHAIN"` |
+| `openinference.span.kind` | `"AGENT"` |
+| `langfuse.observation.type` | `"agent"`, so Langfuse shows the loop in its Agent Graph with generations and tool calls nested underneath. Other backends ignore it. |
 | `gen_ai.system` | `"gemini"` for `GeminiAdapter`, else `"custom"` |
 | `gen_ai.operation.name` | `"process_message"` |
 | `mcp.session_id` | Agent history key / session id |
@@ -250,7 +253,7 @@ curl -X POST http://localhost:3000/mcp \
 | `user.id` | Host-supplied identity when `options.userId` / `user.id` is set; otherwise JWT `sub` |
 | `auth.sub` | Authenticated JWT `sub` when present |
 
-### LLM (`gen_ai.generateContent`)
+### LLM (`generate-response`)
 
 | Attribute | Description |
 | --- | --- |
@@ -259,16 +262,46 @@ curl -X POST http://localhost:3000/mcp \
 | `gen_ai.operation.name` | `"generateContent"` |
 | `gen_ai.request.model` | Adapter model id when present |
 | `agent.round` | Zero-based generate round index |
-| `mcp.session_id` | Same session id as the CHAIN |
-| `input.value` | That round’s `contents` (JSON), including prior history and tool-loop turns (when `captureParameters` is on) |
+| `mcp.session_id` | Same session id as the AGENT span |
+| `input.value` | That round’s request as OpenAI-format chat messages (JSON), when `captureParameters` is on. See [LLM message format](#llm-message-format). |
+| `input.mime_type` / `output.mime_type` | `"application/json"` when `input.value` / `output.value` is set |
 | `gen_ai.system_instruction` | Active system instruction for the round (when `captureParameters` is on) |
 | `gen_ai.usage.input_tokens` / `output_tokens` / `total_tokens` | Per-round usage when reported (omitted when absent). Completion includes Gemini `thoughtsTokenCount` for thinking models. Phoenix maps these to `llm.token_count.*`. |
 | `gen_ai.thought` | Thinking-model reasoning text (`part.thought === true`), when `captureResults` is on |
-| `output.value` | Function-call summary or final text (when `captureResults` is on) |
+| `output.value` | One OpenAI-format assistant message: reply text, or `tool_calls` for function calls (when `captureResults` is on) |
+
+#### LLM message format
+
+Gemini `contents` (`[{ role, parts }]`) are converted to OpenAI-format messages, which Langfuse, Phoenix, and other OTLP backends render as a chat:
+
+```json
+[
+  { "role": "system", "content": "<active system instruction>" },
+  { "role": "user", "content": "weather in Paris?" },
+  {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+      { "id": "call_0", "type": "function", "function": { "name": "weather", "arguments": "{\"city\":\"Paris\"}" } }
+    ]
+  },
+  { "role": "tool", "tool_call_id": "call_0", "name": "weather", "content": "{\"temp\":20}" }
+]
+```
+
+- The system instruction comes first. It is also still written to `gen_ai.system_instruction`.
+- Gemini `model` → `assistant`. `functionCall` parts → assistant `tool_calls`, with `arguments` as a JSON string. `functionResponse` parts → `tool` messages, with the `tool_call_id` of the call they answer.
+- Thinking parts (`thought: true`) and `thoughtSignature` are left out of the messages. Reasoning text is on `gen_ai.thought`.
+- Tool-call ids use the function call's own `id` when the model returns one. Otherwise they are `call_<n>`, numbered by position in the request. Each round's request extends the previous one, so a call keeps its id across rounds, and an LLM span's output ids match the next round's input.
+- `sanitizeKeys` redaction runs before arguments and results are turned into JSON strings, so nested secrets are still redacted.
+- If the messages exceed `maxAttributeLength`, the system message is shortened first (marked `…[truncated]`), then the oldest turns are dropped, so `input.value` stays valid JSON with the latest turns. A single message longer than the limit is still hard-truncated.
+- Request entries that are already `{ role, content }` (custom adapters) pass through with roles mapped. A non-array request becomes one user message.
+
+The AGENT span's `input.value` is unchanged: it is still the assembled model request in adapter format.
 
 ### Escalation TOOL (`mcp.tool.request_tools`)
 
-Synthetic TOOL child when the model calls `request_tools`. Also sets `agent.escalated` / `agent.escalation_reason` on the parent CHAIN for aggregate filters.
+Synthetic TOOL child when the model calls `request_tools`. Also sets `agent.escalated` / `agent.escalation_reason` on the parent AGENT span for aggregate filters.
 
 Sensitive keys matching `sanitizeKeys` are replaced with `[REDACTED]`. Strings longer than `maxAttributeLength` are truncated (default **4096**). Hosts that inject large ephemeral prefixes (e.g. working-memory fences) should raise `telemetry.maxAttributeLength` or Phoenix will show truncated `input.value`.
 
@@ -303,7 +336,7 @@ const expressMcp = new ExpressMcp({
 });
 ```
 
-In-process hosts that call `agent.processMessage` should pass `{ userId: '<host-id>', user }` so CHAIN and nested TOOL spans share the same `user.id`.
+In-process hosts that call `agent.processMessage` should pass `{ userId: '<host-id>', user }` so AGENT and nested TOOL spans share the same `user.id`.
 
 ## Advanced
 

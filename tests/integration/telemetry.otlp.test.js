@@ -193,7 +193,7 @@ describe('Telemetry OTLP integration', () => {
     assert.strictEqual(attr(tool, 'gen_ai.tool.name').stringValue, 'hello');
   });
 
-  it('exports CHAIN parent and TOOL child from processMessage', async () => {
+  it('exports AGENT parent and TOOL child from processMessage', async () => {
     const expressMcp = new ExpressMcp(getTestExpressMcpOptions({
       enableKnowledgeBase: false,
       telemetry: {
@@ -233,11 +233,12 @@ describe('Telemetry OTLP integration', () => {
     const spans = allSpans(collector.batches);
     const chain = spans.find((s) => s.name === 'agent.process_message');
     const tool = spans.find((s) => s.name === 'mcp.tool.hello');
-    const llms = spans.filter((s) => s.name === 'gen_ai.generateContent');
-    assert.ok(chain, 'expected CHAIN span');
+    const llms = spans.filter((s) => s.name === 'generate-response');
+    assert.ok(chain, 'expected AGENT span');
     assert.ok(tool, 'expected TOOL span');
     assert.isAtLeast(llms.length, 1, 'expected LLM child span');
-    assert.strictEqual(attr(chain, 'openinference.span.kind').stringValue, 'CHAIN');
+    assert.strictEqual(attr(chain, 'openinference.span.kind').stringValue, 'AGENT');
+    assert.strictEqual(attr(chain, 'langfuse.observation.type').stringValue, 'agent');
     assert.strictEqual(attr(chain, 'mcp.session_id').stringValue, 'hist-1');
     assert.strictEqual(tool.traceId, chain.traceId);
     assert.strictEqual(tool.parentSpanId, chain.spanId);

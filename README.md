@@ -286,7 +286,7 @@ Return value: `{ reply, conversation_id }`. History keys are scoped per authenti
 
 The tool description is refreshed when tools are registered/unregistered or knowledge-base documents / resources change. It appends the server `description` (domain copy), callable tool names (`Available capabilities: …`), knowledge-base tags when present, and an operational playbook count when playbooks exist. Optional `agent.description` overrides the base description string.
 
-Use `getAgent().processMessage(historyKey, text, options)` for inbound turns. Optional `options.ephemeralPrefix` is prepended to `text` for the model on **this turn only** (including tool rounds) and is **never** stored or replayed — hosts use it for working-memory fences and similar ephemeral context. Optional `options.meta.traceparent` parents the agent CHAIN span under an upstream TOOL/HTTP span. Optional per-turn options:
+Use `getAgent().processMessage(historyKey, text, options)` for inbound turns. Optional `options.ephemeralPrefix` is prepended to `text` for the model on **this turn only** (including tool rounds) and is **never** stored or replayed — hosts use it for working-memory fences and similar ephemeral context. Optional `options.meta.traceparent` parents the agent span (OpenInference `AGENT`) under an upstream TOOL/HTTP span. Optional per-turn options:
 
 - `toolNames: string[]` — only these registered tools are declared and callable for this turn (must pass `excludeTools` / `toolAllowlist`). An empty list omits the `tools` key from the Gemini request entirely (Gemini rejects `functionDeclarations: []` with `INVALID_ARGUMENT`).
 - `systemInstruction: string` — replace the agent constructor system instruction for this turn only.

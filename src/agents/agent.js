@@ -600,11 +600,17 @@ export class Agent {
           let output;
           if (Array.isArray(response.functionCalls) && response.functionCalls.length > 0) {
             output = {
-              functionCalls: response.functionCalls.map((fc) => ({
-                name: fc.name,
-                args: fc.args,
-              })),
+              functionCalls: response.functionCalls.map((fc) => {
+                const call = { name: fc.name, args: fc.args };
+                if (typeof fc.id === 'string' && fc.id) {
+                  call.id = fc.id;
+                }
+                return call;
+              }),
             };
+            if (typeof response.text === 'string' && response.text.length > 0) {
+              output.text = response.text;
+            }
           } else if (typeof response.text === 'string') {
             output = response.text;
           }
