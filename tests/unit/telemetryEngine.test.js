@@ -139,7 +139,7 @@ describe('TelemetryEngine', () => {
     assert.strictEqual(code.value.intValue, '-32603');
   });
 
-  it('nests TOOL under CHAIN via agent span traceparent', async () => {
+  it('nests TOOL under the AGENT span via its traceparent', async () => {
     const { engine, exported } = createEngine();
     const agent = engine.startAgentSpan({
       prompt: 'hi',
@@ -147,7 +147,9 @@ describe('TelemetryEngine', () => {
       sessionId: 'sess-a',
     });
     assert.strictEqual(agent.name, 'agent.process_message');
-    assert.strictEqual(agent.attributes['openinference.span.kind'], 'CHAIN');
+    assert.strictEqual(agent.attributes['openinference.span.kind'], 'AGENT');
+    assert.strictEqual(agent.attributes['langfuse.observation.type'], 'agent');
+    assert.strictEqual(agent.attributes['gen_ai.operation.name'], 'process_message');
     assert.strictEqual(agent.attributes['mcp.session_id'], 'sess-a');
 
     const child = engine.startToolSpan({
@@ -187,7 +189,8 @@ describe('TelemetryEngine', () => {
       round: 0,
       sessionId: 'sess-1',
     });
-    assert.strictEqual(llm.name, 'gen_ai.generateContent');
+    assert.strictEqual(llm.name, 'generate-response');
+    assert.strictEqual(llm.attributes['gen_ai.operation.name'], 'generateContent');
     assert.strictEqual(llm.attributes['openinference.span.kind'], 'LLM');
     assert.strictEqual(llm.parentSpanId, agent.spanId);
 
@@ -205,7 +208,7 @@ describe('TelemetryEngine', () => {
     });
     await engine.shutdown();
 
-    const llmOut = exported.find((s) => s.name === 'gen_ai.generateContent');
+    const llmOut = exported.find((s) => s.name === 'generate-response');
     assert.ok(llmOut);
     assert.strictEqual(attr(llmOut, 'gen_ai.usage.input_tokens').intValue, '10');
     assert.strictEqual(attr(llmOut, 'gen_ai.thought').stringValue, 'Searching knowledge base.');
@@ -228,7 +231,7 @@ describe('TelemetryEngine', () => {
     engine.endAgentSpan(agent, { output: 'done', rounds: 0 });
     await engine.shutdown();
 
-    const llmOut = exported.find((s) => s.name === 'gen_ai.generateContent');
+    const llmOut = exported.find((s) => s.name === 'generate-response');
     assert.ok(llmOut);
     assert.isUndefined(llmOut.attributes.find((a) => a.key === 'gen_ai.thought'));
     assert.isUndefined(llmOut.attributes.find((a) => a.key === 'output.value'));
@@ -246,7 +249,7 @@ describe('TelemetryEngine', () => {
     engine.endAgentSpan(agent, { output: 'done', rounds: 0 });
     await engine.shutdown();
 
-    const llmOut = exported.find((s) => s.name === 'gen_ai.generateContent');
+    const llmOut = exported.find((s) => s.name === 'generate-response');
     assert.ok(llmOut);
     assert.isUndefined(llmOut.attributes.find((a) => a.key === 'gen_ai.usage.input_tokens'));
     assert.isUndefined(llmOut.attributes.find((a) => a.key === 'gen_ai.usage.output_tokens'));
@@ -265,16 +268,87 @@ describe('TelemetryEngine', () => {
       contents,
       systemInstruction: 'You are helpful.',
     });
-    assert.deepStrictEqual(JSON.parse(llm.attributes['input.value']), contents);
+    const expectedMessages = [
+      { role: 'system', content: 'You are helpful.' },
+      { role: 'user', content: 'PREFIX\nhello' },
+    ];
+    assert.deepStrictEqual(JSON.parse(llm.attributes['input.value']), expectedMessages);
+    assert.strictEqual(llm.attributes['input.mime_type'], 'application/json');
     assert.strictEqual(llm.attributes['gen_ai.system_instruction'], 'You are helpful.');
 
     engine.endLlmSpan(llm, { output: 'ok' });
     engine.endAgentSpan(agent, { output: 'ok', rounds: 0 });
     await engine.shutdown();
 
-    const llmOut = exported.find((s) => s.name === 'gen_ai.generateContent');
-    assert.deepStrictEqual(JSON.parse(attr(llmOut, 'input.value').stringValue), contents);
+    const llmOut = exported.find((s) => s.name === 'generate-response');
+    assert.deepStrictEqual(JSON.parse(attr(llmOut, 'input.value').stringValue), expectedMessages);
+    assert.deepStrictEqual(JSON.parse(attr(llmOut, 'output.value').stringValue), {
+      role: 'assistant',
+      content: 'ok',
+    });
     assert.strictEqual(attr(llmOut, 'gen_ai.system_instruction').stringValue, 'You are helpful.');
+  });
+
+  it('redacts sensitive tool-call arguments before serializing them as JSON strings', async () => {
+    const { engine, exported } = createEngine();
+    const agent = engine.startAgentSpan({ prompt: 'raw' });
+    const llm = engine.startLlmSpan({
+      traceparent: agent.traceparent,
+      round: 1,
+      contents: [
+        { role: 'user', parts: [{ text: 'log in' }] },
+        { role: 'model', parts: [{ functionCall: { name: 'login', args: { user: 'ada', password: 'hunter2' } } }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'login', response: { token: 'tok-123', ok: true } } }] },
+      ],
+    });
+    const input = JSON.parse(llm.attributes['input.value']);
+    assert.strictEqual(input[1].tool_calls[0].function.arguments, '{"user":"ada","password":"[REDACTED]"}');
+    assert.strictEqual(input[2].tool_call_id, input[1].tool_calls[0].id);
+    assert.strictEqual(input[2].content, '{"token":"[REDACTED]","ok":true}');
+
+    engine.endLlmSpan(llm, {
+      output: { functionCalls: [{ name: 'login', args: { apiKey: 'k' } }] },
+    });
+    engine.endAgentSpan(agent, { output: 'ok', rounds: 1 });
+    await engine.shutdown();
+
+    const llmOut = exported.find((s) => s.name === 'generate-response');
+    const output = JSON.parse(attr(llmOut, 'output.value').stringValue);
+    assert.strictEqual(output.role, 'assistant');
+    assert.strictEqual(output.tool_calls[0].id, 'call_1');
+    assert.strictEqual(output.tool_calls[0].function.arguments, '{"apiKey":"[REDACTED]"}');
+    assert.strictEqual(attr(llmOut, 'output.mime_type').stringValue, 'application/json');
+    assert.notInclude(JSON.stringify(exported), 'hunter2');
+  });
+
+  it('keeps input.value valid JSON by shortening the system instruction first', () => {
+    const { engine } = createEngine({ maxAttributeLength: 512 });
+    const llm = engine.startLlmSpan({
+      round: 0,
+      contents: [{ role: 'user', parts: [{ text: 'short question' }] }],
+      systemInstruction: 'S'.repeat(2000),
+    });
+    const input = JSON.parse(llm.attributes['input.value']);
+    assert.isAtMost(llm.attributes['input.value'].length, 512);
+    assert.strictEqual(input[0].role, 'system');
+    assert.deepStrictEqual(input[1], { role: 'user', content: 'short question' });
+  });
+
+  it('continues output tool-call ids from the input even when captureParameters is false', async () => {
+    const { engine, exported } = createEngine({ captureParameters: false });
+    const llm = engine.startLlmSpan({
+      round: 1,
+      contents: [
+        { role: 'model', parts: [{ functionCall: { name: 'a', args: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'a', response: {} } }] },
+      ],
+    });
+    engine.endLlmSpan(llm, { output: { functionCalls: [{ name: 'b', args: {} }] } });
+    await engine.shutdown();
+    const llmOut = exported.find((s) => s.name === 'generate-response');
+    assert.isUndefined(llmOut.attributes.find((a) => a.key === 'input.value'));
+    const output = JSON.parse(attr(llmOut, 'output.value').stringValue);
+    assert.strictEqual(output.tool_calls[0].id, 'call_1');
   });
 
   it('startLlmSpan omits input.value and system_instruction when captureParameters is false', async () => {
@@ -293,7 +367,7 @@ describe('TelemetryEngine', () => {
     engine.endAgentSpan(agent, { output: 'ok', rounds: 0 });
     await engine.shutdown();
 
-    const llmOut = exported.find((s) => s.name === 'gen_ai.generateContent');
+    const llmOut = exported.find((s) => s.name === 'generate-response');
     assert.isUndefined(llmOut.attributes.find((a) => a.key === 'input.value'));
     assert.isUndefined(llmOut.attributes.find((a) => a.key === 'gen_ai.system_instruction'));
   });

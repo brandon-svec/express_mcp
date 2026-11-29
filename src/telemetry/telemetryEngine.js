@@ -4,7 +4,12 @@ import {
   parseTraceparent,
   serializeTraceparent,
 } from './traceContext.js';
-import { sanitizeToAttributeString } from './sanitizer.js';
+import { sanitizeToAttributeString, sanitizeValue, truncateString } from './sanitizer.js';
+import {
+  contentsToOpenAiMessages,
+  outputToOpenAiMessage,
+  fitMessagesToLength,
+} from './openAiMessages.js';
 import { BatchSpanQueue } from './batchSpanQueue.js';
 import { OtlpSender, attributesToOtlp } from './otlpSender.js';
 
@@ -12,11 +17,29 @@ const SPAN_KIND_INTERNAL = 1;
 const STATUS_OK = 1;
 const STATUS_ERROR = 2;
 
+/** Stable, verb-first name for one model generate round (see docs/TELEMETRY.md). */
+export const LLM_SPAN_NAME = 'generate-response';
+/** Name of the agent loop span. */
+export const AGENT_SPAN_NAME = 'agent.process_message';
+
 /**
  * @returns {string} unix nano as decimal string
  */
 function nowUnixNano() {
   return String(BigInt(Date.now()) * 1000000n);
+}
+
+/**
+ * JSON-serialize OpenAI-format messages within maxLength, keeping valid JSON when possible.
+ * @param {object|object[]} messages
+ * @param {number} maxLength
+ * @returns {string}
+ */
+function serializeMessages(messages, maxLength) {
+  if (Array.isArray(messages)) {
+    return truncateString(JSON.stringify(fitMessagesToLength(messages, maxLength)), maxLength);
+  }
+  return truncateString(JSON.stringify(messages), maxLength);
 }
 
 /**
@@ -67,6 +90,8 @@ function applyUserIdentityAttributes(attributes, params) {
  * @property {string} startTimeUnixNano
  * @property {Record<string, string|number|boolean>} attributes
  * @property {string} [traceparent]
+ * @property {number} [toolCallOffset] - LLM spans: tool calls already in the round's input,
+ *   so output tool-call ids continue the input's numbering
  */
 
 /**
@@ -222,7 +247,7 @@ export class TelemetryEngine {
   }
 
   /**
-   * Start an agent CHAIN span.
+   * Start an agent span (OpenInference AGENT, Langfuse observation type `agent`).
    * @param {Object} params
    * @param {string} params.prompt
    * @param {string} [params.genAiSystem='custom']
@@ -238,7 +263,8 @@ export class TelemetryEngine {
       const spanId = generateSpanId();
       /** @type {Record<string, string|number|boolean>} */
       const attributes = {
-        'openinference.span.kind': 'CHAIN',
+        'openinference.span.kind': 'AGENT',
+        'langfuse.observation.type': 'agent',
         'gen_ai.system': params.genAiSystem || 'custom',
         'gen_ai.operation.name': 'process_message',
       };
@@ -257,7 +283,7 @@ export class TelemetryEngine {
         traceId,
         spanId,
         parentSpanId,
-        name: 'agent.process_message',
+        name: AGENT_SPAN_NAME,
         startTimeUnixNano: nowUnixNano(),
         attributes,
         traceparent: serializeTraceparent(traceId, spanId),
@@ -292,12 +318,13 @@ export class TelemetryEngine {
   /**
    * Start an LLM span for one model generate round.
    * @param {Object} params
-   * @param {string|null} [params.traceparent] - parent CHAIN traceparent
+   * @param {string|null} [params.traceparent] - parent agent span traceparent
    * @param {string} [params.genAiSystem='custom']
    * @param {string} [params.model]
    * @param {number} [params.round]
    * @param {string|null} [params.sessionId]
-   * @param {unknown} [params.contents] - generate contents (history + this turn)
+   * @param {unknown} [params.contents] - generate contents (history + this turn).
+   *   Recorded on `input.value` as OpenAI-format messages, system instruction first.
    * @param {string} [params.systemInstruction]
    * @returns {ActiveSpan|null}
    */
@@ -320,13 +347,18 @@ export class TelemetryEngine {
       if (params.sessionId) {
         attributes['mcp.session_id'] = String(params.sessionId);
       }
+      let toolCallOffset = 0;
       if (this.config.captureParameters) {
         if (params.contents !== undefined) {
-          attributes['input.value'] = sanitizeToAttributeString(
-            params.contents,
-            this.config.sanitizeKeys,
-            this.config.maxAttributeLength
+          const { maxAttributeLength, sanitizeKeys } = this.config;
+          // Redact before converting: tool-call arguments become JSON strings after conversion.
+          const { messages, toolCallCount } = contentsToOpenAiMessages(
+            sanitizeValue(params.contents, sanitizeKeys, maxAttributeLength),
+            sanitizeValue(params.systemInstruction, sanitizeKeys, maxAttributeLength)
           );
+          toolCallOffset = toolCallCount;
+          attributes['input.value'] = serializeMessages(messages, maxAttributeLength);
+          attributes['input.mime_type'] = 'application/json';
         }
         if (
           typeof params.systemInstruction === 'string'
@@ -338,15 +370,19 @@ export class TelemetryEngine {
             this.config.maxAttributeLength
           );
         }
+      } else if (params.contents !== undefined) {
+        // Keep output tool-call ids aligned with the next round even when input is not captured.
+        toolCallOffset = contentsToOpenAiMessages(params.contents).toolCallCount;
       }
       return {
         traceId,
         spanId,
         parentSpanId,
-        name: 'gen_ai.generateContent',
+        name: LLM_SPAN_NAME,
         startTimeUnixNano: nowUnixNano(),
         attributes,
         traceparent: serializeTraceparent(traceId, spanId),
+        toolCallOffset,
       };
     } catch (err) {
       this.logger?.debug?.({ error: err?.message }, 'Failed to start LLM span');
@@ -360,7 +396,8 @@ export class TelemetryEngine {
    * @param {Object} [result]
    * @param {{ promptTokens?: number, completionTokens?: number, totalTokens?: number }} [result.usage]
    * @param {string} [result.thought]
-   * @param {unknown} [result.output]
+   * @param {unknown} [result.output] - reply text, or `{ text?, functionCalls: [{ name, args, id? }] }`.
+   *   Recorded on `output.value` as one OpenAI-format assistant message.
    * @param {Error|null} [result.error]
    */
   endLlmSpan(span, result = {}) {
@@ -389,11 +426,15 @@ export class TelemetryEngine {
           );
         }
         if (result.output !== undefined) {
-          span.attributes['output.value'] = sanitizeToAttributeString(
-            result.output,
-            this.config.sanitizeKeys,
-            this.config.maxAttributeLength
+          const { maxAttributeLength, sanitizeKeys } = this.config;
+          const message = outputToOpenAiMessage(
+            sanitizeValue(result.output, sanitizeKeys, maxAttributeLength),
+            typeof span.toolCallOffset === 'number' ? span.toolCallOffset : 0
           );
+          if (message) {
+            span.attributes['output.value'] = serializeMessages(message, maxAttributeLength);
+            span.attributes['output.mime_type'] = 'application/json';
+          }
         }
       }
       if (result.error) {
@@ -412,8 +453,8 @@ export class TelemetryEngine {
   }
 
   /**
-   * Record a request_tools escalation as a TOOL child and annotate the CHAIN parent.
-   * @param {ActiveSpan|null} parentSpan - agent CHAIN span
+   * Record a request_tools escalation as a TOOL child and annotate the agent parent.
+   * @param {ActiveSpan|null} parentSpan - agent span
    * @param {Object} params
    * @param {string} params.reason
    * @param {string[]} params.grantedTools
@@ -479,7 +520,7 @@ export class TelemetryEngine {
   }
 
   /**
-   * End an agent CHAIN span.
+   * End an agent span.
    * @param {ActiveSpan|null} span
    * @param {Object} result
    * @param {string} [result.output]
