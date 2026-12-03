@@ -56,6 +56,20 @@ export function validateAuthOptions(auth) {
     throw new Error('Auth enabled but allowedUsers must be an array.');
   }
 
+  if (auth.authorizeUser !== undefined && typeof auth.authorizeUser !== 'function') {
+    throw new Error('Auth enabled but authorizeUser must be a function.');
+  }
+
+  if (
+    typeof auth.authorizeUser === 'function' &&
+    Array.isArray(auth.allowedUsers) &&
+    auth.allowedUsers.length > 0
+  ) {
+    throw new Error(
+      'Auth enabled: cannot specify both authorizeUser and non-empty allowedUsers.'
+    );
+  }
+
   if (auth.allowedRedirectUris !== undefined && !Array.isArray(auth.allowedRedirectUris)) {
     throw new Error('Auth enabled but allowedRedirectUris must be an array.');
   }

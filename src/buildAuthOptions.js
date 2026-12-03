@@ -27,6 +27,7 @@ function requireNonEmptyString(value, label) {
  * @param {string} [input.sessionSecret] - express-session secret for OAuth handshake
  * @param {string} [input.jwtExpiresIn] - JWT lifetime (e.g. `7d`, `1h`)
  * @param {string[]} [input.allowedUsers] - Optional email/login allowlist; omit or `[]` for open
+ * @param {function(Object): (boolean|Promise<boolean>)} [input.authorizeUser] - Optional dynamic user authorization callback
  * @param {Object} [input.providers] - `{ github|google: { clientId, clientSecret } }`
  * @param {string} [input.provider] - Single-provider shorthand name
  * @param {string} [input.clientId] - Single-provider client ID
@@ -71,6 +72,9 @@ export function buildAuthOptions(input = {}) {
     allowedUsers: input.allowedUsers
   };
 
+  if (typeof input.authorizeUser === 'function') {
+    auth.authorizeUser = input.authorizeUser;
+  }
   if (input.providers) {
     auth.providers = input.providers;
   } else if (input.clientId && input.clientSecret) {

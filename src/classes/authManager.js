@@ -124,6 +124,7 @@ function normalizeUser(provider, profile) {
       login: profile.login,
       name: profile.name || profile.login,
       email: profile.email || null,
+      email_verified: false,
       provider: 'github',
       avatarUrl: profile.avatar_url || null
     };
@@ -134,6 +135,7 @@ function normalizeUser(provider, profile) {
     login: profile.email || profile.sub,
     name: profile.name || profile.email,
     email: profile.email || null,
+    email_verified: profile.email_verified === true,
     provider: 'google',
     avatarUrl: profile.picture || null
   };
@@ -185,6 +187,8 @@ export class AuthManager {
     this.sessionSecret = options.sessionSecret;
     this.logger = options.logger || console;
     this.allowedUsers = options.allowedUsers || [];
+    this.authorizeUser =
+      typeof options.authorizeUser === 'function' ? options.authorizeUser : null;
     this.allowedRedirectUris = Array.isArray(options.allowedRedirectUris)
       ? options.allowedRedirectUris.filter((u) => typeof u === 'string')
       : [];
@@ -728,6 +732,7 @@ export class AuthManager {
       login: user.login,
       name: user.name,
       email: user.email,
+      email_verified: user.email_verified === true,
       provider: user.provider
     };
 
@@ -791,6 +796,18 @@ export class AuthManager {
   }
 
   /**
+   * @param {Object|null} user
+   * @returns {Promise<boolean>}
+   * @private
+   */
+  async _isUserAuthorized(user) {
+    if (this.authorizeUser) {
+      return (await this.authorizeUser(user)) === true;
+    }
+    return isUserAllowed(user, this.allowedUsers);
+  }
+
+  /**
    * Load active standalone session by id.
    * @param {string} sessionId
    * @returns {Promise<{ user: Object, context: Record<string, string> }>}
@@ -800,6 +817,9 @@ export class AuthManager {
     const active = await this.sessionStore.findActive(sessionId);
     if (!active) {
       throw new ContextAuthRequiredError(`No active session for session_id ${sessionId}`);
+    }
+    if (this.authorizeUser && !(await this._isUserAuthorized(active.user))) {
+      throw new ContextAuthRequiredError('User is no longer authorized');
     }
     return active;
   }
@@ -817,6 +837,9 @@ export class AuthManager {
     const active = await this.sessionStore.findActiveByContext(sanitized);
     if (!active) {
       throw new ContextAuthRequiredError('No active session for the given context');
+    }
+    if (this.authorizeUser && !(await this._isUserAuthorized(active.user))) {
+      throw new ContextAuthRequiredError('User is no longer authorized');
     }
     return active;
   }
@@ -986,19 +1009,23 @@ export class AuthManager {
    * @returns {import('express').RequestHandler}
    */
   authorizeMiddleware() {
-    return (req, res, next) => {
-      if (isUserAllowed(req.mcpUser, this.allowedUsers)) {
-        return next();
-      }
+    return async (req, res, next) => {
+      try {
+        if (await this._isUserAuthorized(req.mcpUser)) {
+          return next();
+        }
 
-      this.logger.warn?.(
-        userLogFields(req.mcpUser),
-        'User not authorized (not on allowlist)'
-      );
-      return res.status(403).json({
-        error: 'forbidden',
-        message: 'User not authorized'
-      });
+        this.logger.warn?.(
+          userLogFields(req.mcpUser),
+          'User not authorized (not on allowlist)'
+        );
+        return res.status(403).json({
+          error: 'forbidden',
+          message: 'User not authorized'
+        });
+      } catch (err) {
+        return next(err);
+      }
     };
   }
 
@@ -1669,7 +1696,7 @@ export class AuthManager {
       try {
         const { user, tokenResponse } = await this.exchangeCodeForUser(oauthProvider, code);
 
-        if (!isUserAllowed(user, this.allowedUsers)) {
+        if (!(await this._isUserAuthorized(user))) {
           this.logger.warn?.(userLogFields(user), 'OAuth login denied (not on allowlist)');
           return res.status(403).send(
             '<html><body><h1>Not authorized</h1><p>Your account is not allowed to use this MCP server.</p></body></html>'
