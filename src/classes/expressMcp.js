@@ -536,6 +536,7 @@ export class ExpressMcp {
       issuer: auth.issuer,
       resourcePath: auth.resourcePath,
       allowedUsers: auth.allowedUsers || [],
+      authorizeUser: auth.authorizeUser,
       allowedRedirectUris: auth.allowedRedirectUris || [],
       trustedRedirectHosts: auth.trustedRedirectHosts || [],
       allowAnyHttpsRedirect: auth.allowAnyHttpsRedirect === true,
@@ -699,9 +700,11 @@ export class ExpressMcp {
 
     const auth = this.options.auth;
     const allowlistInfo =
-      auth.allowedUsers?.length > 0
-        ? { allowedUserCount: auth.allowedUsers.length }
-        : { allowlist: 'open' };
+      typeof auth.authorizeUser === 'function'
+        ? { allowlist: 'dynamic' }
+        : auth.allowedUsers?.length > 0
+          ? { allowedUserCount: auth.allowedUsers.length }
+          : { allowlist: 'open' };
 
     this.logger.info(
       {
