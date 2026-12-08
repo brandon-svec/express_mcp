@@ -47,7 +47,11 @@ export {
 
 export { InMemoryStandaloneSessionStore } from './stores/inMemoryStandaloneSessionStore.js';
 export { RedisStandaloneSessionStore } from './stores/redisStandaloneSessionStore.js';
-export { ContextAuthRequiredError, GoogleScopeGrantRequiredError } from './stores/errors.js';
+export {
+  ContextAuthRequiredError,
+  ContextAuthForbiddenError,
+  GoogleScopeGrantRequiredError
+} from './stores/errors.js';
 export { sanitizeHostContext } from './stores/sessionContext.js';
 
 export {

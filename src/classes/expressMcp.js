@@ -543,6 +543,7 @@ export class ExpressMcp {
       loginStateExpiresIn: auth.loginStateExpiresIn,
       onTokenIssued: auth.onTokenIssued,
       postLoginRedirectUrl: auth.postLoginRedirectUrl,
+      forbiddenPageUrl: auth.forbiddenPageUrl,
       showTokenOnSuccessPage: auth.showTokenOnSuccessPage === true,
       enableDebugEndpoint: auth.enableDebugEndpoint === true,
       googleExtraScopes: auth.googleExtraScopes || [],

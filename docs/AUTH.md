@@ -48,6 +48,7 @@ app.listen(3000);
 | `loginStateExpiresIn` | No | TTL for pending standalone login sessions (default `10m`) |
 | `onTokenIssued` | No | `async (user, jwt, context) => {}` after standalone OAuth (not MCP PKCE) |
 | `postLoginRedirectUrl` | No | Browser redirect after standalone OAuth (e.g. `https://t.me/YourBot`) |
+| `forbiddenPageUrl` | No | Browser redirect when standalone OAuth succeeds but the user is not authorized. When unset, the callback returns a bare 403 HTML page |
 | `sessionStore` | Yes | `InMemoryStandaloneSessionStore` or `RedisStandaloneSessionStore` — pending + active standalone sessions; PKCE Bearer tokens keyed by JWT `jti` |
 | `allowedRedirectUris` | No | Exact-match redirect URIs allowed for Dynamic Client Registration |
 | `trustedRedirectHosts` | No | Extra https hostnames merged with library defaults (`cursor.com`, `www.cursor.com`, `vscode.dev`, `insiders.vscode.dev`, `antigravity.google`, `oauth-redirect.googleusercontent.com`, `oauth-redirect-sandbox.googleusercontent.com`, `oauth-redirect-test.googleusercontent.com`) |
@@ -234,13 +235,15 @@ The login URL does **not** embed a signed JWT. Optional `context` values are sto
 1. `POST /login-url` creates a **pending** session (`session_id`, optional `context`, provider).
 2. Browser opens `login_url`; OAuth `state` is the same `session_id` (UUID).
 3. Callback **consumes** the pending record (one-time), issues JWT, and **activates** the session with user + context until `jwtExpiresIn` elapses.
-4. `expressMcp.getVerifiedSession(sessionId)` returns `{ user, context }` for active sessions (throws `ContextAuthRequiredError` when missing or expired).
+4. `expressMcp.getVerifiedSession(sessionId)` returns `{ user, context }` for active sessions. Throws `ContextAuthRequiredError` when missing or expired. When `authorizeUser` is set and returns false for an active session, throws `ContextAuthForbiddenError` (a subclass of `ContextAuthRequiredError` — check `err.name` first if you need distinct UX).
 5. On `activate`, a **context alias** is written: `mcp:ctxalias:{sha256(sorted context)}` → `session_id` with the same TTL as the active session.
-6. `expressMcp.getVerifiedSessionByContext(context)` hashes the context, resolves the alias, and returns `{ user, context }` (throws `ContextAuthRequiredError` when missing or expired).
+6. `expressMcp.getVerifiedSessionByContext(context)` hashes the context, resolves the alias, and returns `{ user, context }` (same missing vs forbidden errors as `getVerifiedSession`).
 
 Host apps pass the same `context` object they sent to `POST /login-url` for lookup — no separate mapping store required.
 
 If `postLoginRedirectUrl` is set, the browser is redirected there instead of the default success HTML page.
+
+If standalone OAuth succeeds but the user is not authorized, and `forbiddenPageUrl` is set, the browser is redirected there instead of the default 403 HTML page.
 
 `onTokenIssued` is **not** called for the MCP PKCE authorize flow used by Cursor.
 
@@ -329,7 +332,7 @@ On a process restart the in-memory transport Map is empty. The next `POST` / `GE
 ## API exports
 
 - `buildAuthOptions(input)` — normalize and validate auth config (also called by constructor)
-- `InMemoryStandaloneSessionStore`, `RedisStandaloneSessionStore`, `ContextAuthRequiredError`, `sanitizeHostContext`
+- `InMemoryStandaloneSessionStore`, `RedisStandaloneSessionStore`, `ContextAuthRequiredError`, `ContextAuthForbiddenError`, `sanitizeHostContext`
 - `buildAuthOptionsFromEnv(overrides)` — build from `process.env`
 - `validateAuthOptions(auth)` — validate only (throws when invalid)
 - `isOAuthConfigured()` — check if env has minimum OAuth credentials

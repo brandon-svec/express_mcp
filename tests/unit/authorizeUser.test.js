@@ -3,6 +3,10 @@ import { validateAuthOptions } from '../../src/authConfig.js';
 import { buildAuthOptions } from '../../src/buildAuthOptions.js';
 import { AuthManager } from '../../src/classes/authManager.js';
 import { InMemoryStandaloneSessionStore } from '../../src/stores/inMemoryStandaloneSessionStore.js';
+import {
+  ContextAuthRequiredError,
+  ContextAuthForbiddenError
+} from '../../src/stores/errors.js';
 
 function baseAuthInput(overrides = {}) {
   return {
@@ -193,7 +197,10 @@ describe('authorizeUser hook and email_verified', () => {
     } catch (e) {
       err1 = e;
     }
-    expect(err1?.name).to.equal('ContextAuthRequiredError');
+    expect(err1?.name).to.equal('ContextAuthForbiddenError');
+    expect(err1).to.be.instanceOf(ContextAuthRequiredError);
+    expect(err1).to.be.instanceOf(ContextAuthForbiddenError);
+    expect(err1?.message).to.equal('User is no longer authorized');
 
     let err2;
     try {
@@ -201,6 +208,9 @@ describe('authorizeUser hook and email_verified', () => {
     } catch (e) {
       err2 = e;
     }
-    expect(err2?.name).to.equal('ContextAuthRequiredError');
+    expect(err2?.name).to.equal('ContextAuthForbiddenError');
+    expect(err2).to.be.instanceOf(ContextAuthRequiredError);
+    expect(err2).to.be.instanceOf(ContextAuthForbiddenError);
+    expect(err2?.message).to.equal('User is no longer authorized');
   });
 });
