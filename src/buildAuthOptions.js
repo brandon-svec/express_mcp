@@ -38,6 +38,7 @@ function requireNonEmptyString(value, label) {
  * @param {string} [input.loginStateExpiresIn] - Pending standalone login session TTL (e.g. `10m`)
  * @param {Function} [input.onTokenIssued] - Callback after standalone OAuth (user, jwt, context)
  * @param {string} [input.postLoginRedirectUrl] - HTTP redirect after standalone OAuth (e.g. https://t.me/BotName)
+ * @param {string} [input.forbiddenPageUrl] - HTTP redirect when standalone OAuth succeeds but the user is not authorized
  * @param {Object} [input.sessionStore] - Standalone session store (InMemory or Redis)
  * @param {string[]} [input.allowedRedirectUris] - Exact-match redirect URIs allowed for DCR
  * @param {string[]} [input.trustedRedirectHosts] - Extra https hosts merged with library defaults
@@ -91,6 +92,9 @@ export function buildAuthOptions(input = {}) {
   }
   if (typeof input.postLoginRedirectUrl === 'string' && input.postLoginRedirectUrl.trim()) {
     auth.postLoginRedirectUrl = input.postLoginRedirectUrl.trim();
+  }
+  if (typeof input.forbiddenPageUrl === 'string' && input.forbiddenPageUrl.trim()) {
+    auth.forbiddenPageUrl = input.forbiddenPageUrl.trim();
   }
   if (input.sessionStore) {
     auth.sessionStore = input.sessionStore;

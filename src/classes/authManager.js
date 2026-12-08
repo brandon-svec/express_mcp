@@ -21,7 +21,7 @@ import {
   jwtExpiresInSeconds,
   verifyPkceChallenge
 } from '../mcpOAuth.js';
-import { ContextAuthRequiredError } from '../stores/errors.js';
+import { ContextAuthRequiredError, ContextAuthForbiddenError } from '../stores/errors.js';
 import { GoogleScopeGrantRequiredError } from '../stores/errors.js';
 import { deriveSealKey, seal, unseal } from '../crypto/seal.js';
 import { assertValidSessionId, isUuidV4SessionId, sanitizeHostContext } from '../stores/sessionContext.js';
@@ -160,6 +160,7 @@ export class AuthManager {
    * @param {string} [options.loginStateExpiresIn='10m'] - TTL for pending standalone login sessions
    * @param {function(user: Object, jwt: string, context: Object): (void|Promise<void>)} [options.onTokenIssued]
    * @param {string} [options.postLoginRedirectUrl] - Redirect browser after standalone OAuth (not MCP PKCE flow)
+   * @param {string} [options.forbiddenPageUrl] - Redirect browser when standalone OAuth succeeds but the user is not authorized
    * @param {string[]} [options.allowedRedirectUris] - Extra exact redirect URIs allowed for DCR
    * @param {string[]} [options.trustedRedirectHosts] - Extra https hosts merged with library defaults
    * @param {boolean} [options.allowAnyHttpsRedirect=false] - When true, accept any https redirect URI
@@ -235,6 +236,10 @@ export class AuthManager {
     this.postLoginRedirectUrl =
       typeof options.postLoginRedirectUrl === 'string' && options.postLoginRedirectUrl.trim()
         ? options.postLoginRedirectUrl.trim()
+        : null;
+    this.forbiddenPageUrl =
+      typeof options.forbiddenPageUrl === 'string' && options.forbiddenPageUrl.trim()
+        ? options.forbiddenPageUrl.trim()
         : null;
     this.googleExtraScopes = normalizeGoogleExtraScopes(options.googleExtraScopes);
     if (this.googleExtraScopes.length > 0) {
@@ -819,7 +824,7 @@ export class AuthManager {
       throw new ContextAuthRequiredError(`No active session for session_id ${sessionId}`);
     }
     if (this.authorizeUser && !(await this._isUserAuthorized(active.user))) {
-      throw new ContextAuthRequiredError('User is no longer authorized');
+      throw new ContextAuthForbiddenError('User is no longer authorized');
     }
     return active;
   }
@@ -839,7 +844,7 @@ export class AuthManager {
       throw new ContextAuthRequiredError('No active session for the given context');
     }
     if (this.authorizeUser && !(await this._isUserAuthorized(active.user))) {
-      throw new ContextAuthRequiredError('User is no longer authorized');
+      throw new ContextAuthForbiddenError('User is no longer authorized');
     }
     return active;
   }
@@ -1697,7 +1702,10 @@ export class AuthManager {
         const { user, tokenResponse } = await this.exchangeCodeForUser(oauthProvider, code);
 
         if (!(await this._isUserAuthorized(user))) {
-          this.logger.warn?.(userLogFields(user), 'OAuth login denied (not on allowlist)');
+          this.logger.warn?.(userLogFields(user), 'OAuth login denied (not authorized)');
+          if (this.forbiddenPageUrl) {
+            return res.redirect(this.forbiddenPageUrl);
+          }
           return res.status(403).send(
             '<html><body><h1>Not authorized</h1><p>Your account is not allowed to use this MCP server.</p></body></html>'
           );

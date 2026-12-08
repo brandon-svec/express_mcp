@@ -12,6 +12,21 @@ export class ContextAuthRequiredError extends Error {
 }
 
 /**
+ * Thrown when a session exists but the user is no longer authorized.
+ * Extends ContextAuthRequiredError so hosts that check instanceof keep working;
+ * hosts that need distinct UX should check err.name === 'ContextAuthForbiddenError' first.
+ */
+export class ContextAuthForbiddenError extends ContextAuthRequiredError {
+  /**
+   * @param {string} message
+   */
+  constructor(message) {
+    super(message);
+    this.name = 'ContextAuthForbiddenError';
+  }
+}
+
+/**
  * Thrown when a Google IdP grant (refresh token + scopes) is missing or incomplete.
  * Hosts should surface an incremental-consent URL rather than inventing data.
  */

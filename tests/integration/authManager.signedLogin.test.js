@@ -170,6 +170,63 @@ describe('AuthManager standalone session login', () => {
       });
     });
 
+    it('redirects to forbiddenPageUrl when the user is not authorized', async () => {
+      const store = new InMemoryStandaloneSessionStore();
+      const authManager = createTestAuthManager({
+        sessionStore: store,
+        allowedUsers: ['other@example.com'],
+        forbiddenPageUrl: 'https://host.example/access'
+      });
+      mockExchangeCodeForUser(authManager);
+      const app = createAuthRouterApp(authManager);
+
+      const created = await request(app)
+        .post('/mcp/auth/login-url')
+        .send({ context: { ref: 'deny-redirect' } });
+
+      const sessionId = created.body.session_id;
+      const loginRes = await request(app)
+        .get(`/mcp/auth/login/github?session_id=${encodeURIComponent(sessionId)}`)
+        .redirects(0);
+      const oauthState = new URL(loginRes.headers.location).searchParams.get('state');
+
+      const cbRes = await request(app)
+        .get('/mcp/auth/callback')
+        .query({ code: 'github-auth-code', state: oauthState })
+        .redirects(0);
+
+      expect(cbRes.status).to.equal(302);
+      expect(cbRes.headers.location).to.equal('https://host.example/access');
+    });
+
+    it('returns 403 HTML when the user is not authorized and forbiddenPageUrl is unset', async () => {
+      const store = new InMemoryStandaloneSessionStore();
+      const authManager = createTestAuthManager({
+        sessionStore: store,
+        allowedUsers: ['other@example.com']
+      });
+      mockExchangeCodeForUser(authManager);
+      const app = createAuthRouterApp(authManager);
+
+      const created = await request(app)
+        .post('/mcp/auth/login-url')
+        .send({ context: { ref: 'deny-html' } });
+
+      const sessionId = created.body.session_id;
+      const loginRes = await request(app)
+        .get(`/mcp/auth/login/github?session_id=${encodeURIComponent(sessionId)}`)
+        .redirects(0);
+      const oauthState = new URL(loginRes.headers.location).searchParams.get('state');
+
+      const cbRes = await request(app)
+        .get('/mcp/auth/callback')
+        .query({ code: 'github-auth-code', state: oauthState });
+
+      expect(cbRes.status).to.equal(403);
+      expect(cbRes.text).to.include('Not authorized');
+      expect(cbRes.text).to.include('Your account is not allowed to use this MCP server.');
+    });
+
     it('rejects callback replay for the same session_id', async () => {
       const store = new InMemoryStandaloneSessionStore();
       const authManager = createTestAuthManager({

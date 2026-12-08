@@ -128,6 +128,26 @@ describe('buildAuthOptions', () => {
     assert.strictEqual(auth.postLoginRedirectUrl, 'https://t.me/example_bot');
   });
 
+  it('preserves forbiddenPageUrl for unauthorized standalone OAuth', () => {
+    const auth = buildAuthOptions(
+      validInput({
+        forbiddenPageUrl: 'https://host.example/access'
+      })
+    );
+
+    assert.strictEqual(auth.forbiddenPageUrl, 'https://host.example/access');
+  });
+
+  it('omits forbiddenPageUrl when whitespace-only', () => {
+    const auth = buildAuthOptions(
+      validInput({
+        forbiddenPageUrl: '   '
+      })
+    );
+
+    assert.strictEqual(auth.forbiddenPageUrl, undefined);
+  });
+
   it('forwards trustedRedirectHosts and allowAnyHttpsRedirect', () => {
     const auth = buildAuthOptions(
       validInput({
