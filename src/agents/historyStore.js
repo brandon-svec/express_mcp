@@ -121,10 +121,10 @@ export function normalizeHistoryLimits (options) {
  *
  * @param {string} key
  * @param {Array<Object>} contents
- * @param {{ recordedAt?: Date|number, toolNames?: string[] }} options
+ * @param {{ recordedAt?: Date|number, toolNames?: string[] }} [options]
  * @returns {{ recordedAt: Date, toolNames: string[] }}
  */
-export function normalizeAppend (key, contents, options) {
+export function normalizeAppend (key, contents, options = {}) {
   if (typeof key !== 'string' || !key) {
     throw new Error('history key is required');
   }

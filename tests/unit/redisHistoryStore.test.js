@@ -205,6 +205,40 @@ describe('Agent with an asynchronous history store', () => {
 
     assert.strictEqual(await rejectionOf(agent.clearHistory('k')), redis.failures.del);
   });
+
+  it('does not re-run SessionStart when clearHistory rejects', async () => {
+    const failure = new Error('del failed');
+    const history = {
+      async get () {
+        return [];
+      },
+      async append () {},
+      async clear () {
+        throw failure;
+      },
+    };
+    const hookRegistry = new HookRegistry();
+    class SessionStartHook extends BaseHook {
+      constructor () {
+        super('ss', 'SessionStart');
+        this.calls = 0;
+      }
+
+      async execute () {
+        this.calls += 1;
+        return this.allow();
+      }
+    }
+    const sessionStart = new SessionStartHook();
+    hookRegistry.register(sessionStart);
+    const agent = makeAgent(history, { hookRegistry });
+
+    await agent.processMessage('k', 'first');
+    assert.strictEqual(sessionStart.calls, 1);
+    assert.strictEqual(await rejectionOf(agent.clearHistory('k')), failure);
+    await agent.processMessage('k', 'second');
+    assert.strictEqual(sessionStart.calls, 1);
+  });
 });
 
 describe('RedisHistoryStore', () => {
@@ -275,6 +309,20 @@ describe('RedisHistoryStore', () => {
     assert.strictEqual(redis.lists.size, 0);
   });
 
+  it('constructs with redisKey and no keyPrefix', async () => {
+    const redis = fakeRedis();
+    const store = new RedisHistoryStore({
+      redis,
+      windowMinutes: 60,
+      redisKey: (key) => `only:${key}`,
+    });
+
+    await store.append('k', [user('hi')]);
+
+    assert.deepStrictEqual([...redis.lists.keys()], ['only:k']);
+    assert.deepStrictEqual(await store.get('k'), [user('hi')]);
+  });
+
   it('reads a list a host already saved in this format with its own store', async () => {
     const redis = fakeRedis();
     const recordedAt = Date.now() - 1000;
@@ -320,17 +368,17 @@ describe('RedisHistoryStore', () => {
 
     assert.throws(() => new RedisHistoryStore(), 'redis client is required');
     assert.throws(() => makeStore(null), 'redis client is required');
-    assert.throws(() => makeStore(redis, { keyPrefix: '' }), 'keyPrefix is required');
+    assert.throws(() => makeStore(redis, { keyPrefix: '' }), 'keyPrefix or redisKey is required');
     assert.throws(() => makeStore(redis, { windowMinutes: 0 }), 'Invalid history windowMinutes: 0');
     assert.throws(() => makeStore(redis, { maxTurns: 1.5 }), 'Invalid history maxTurns: 1.5');
     assert.throws(() => makeStore(redis, { redisKey: 'nope' }), 'redisKey must be a function');
-    for (const promise of [
-      makeStore(redis).get(''),
-      makeStore(redis).clear(),
-      makeStore(redis).append('k', 'nope'),
-      makeStore(redis, { redisKey: () => '' }).get('k'),
+    for (const call of [
+      () => makeStore(redis).get(''),
+      () => makeStore(redis).clear(),
+      () => makeStore(redis).append('k', 'nope'),
+      () => makeStore(redis, { redisKey: () => '' }).get('k'),
     ]) {
-      await rejectionOf(promise);
+      await rejectionOf(call());
     }
     assert.strictEqual(redis.lists.size, 0);
   });

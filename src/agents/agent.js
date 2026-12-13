@@ -1806,14 +1806,18 @@ export class Agent {
    * @returns {Promise<void>}
    */
   async clearHistory (historyKey) {
-    if (historyKey === undefined) {
-      this._sessionStartKeys.clear();
-    } else if (typeof historyKey === 'string' && historyKey) {
-      this._sessionStartKeys.delete(historyKey);
-    }
+    const forgetSessionStart = () => {
+      if (historyKey === undefined) {
+        this._sessionStartKeys.clear();
+      } else if (typeof historyKey === 'string' && historyKey) {
+        this._sessionStartKeys.delete(historyKey);
+      }
+    };
     if (!this.history || typeof this.history.clear !== 'function') {
+      forgetSessionStart();
       return;
     }
     await this.history.clear(historyKey);
+    forgetSessionStart();
   }
 }

@@ -380,12 +380,13 @@ const expressMcp = new ExpressMcp({
 });
 ```
 
-- Each conversation is one Redis list with one JSON entry per turn: `{ recordedAt, contents, toolNames }` (`recordedAt` in epoch milliseconds).
-- `append` pushes the turn, trims to `maxTurns` and sets the list to expire one window later, in a single `MULTI`. Turns older than the window are not returned.
+- Each conversation is one Redis list with one JSON entry per turn: `{ recordedAt, contents, toolNames }` (`recordedAt` in epoch milliseconds). Host-written rows must include a `toolNames` array (empty is fine); omitted `toolNames` is invalid on read, unlike `InMemoryHistoryStore.getTurns`.
+- `append` pushes the turn, trims to `maxTurns` when set, and sets the list to expire one window later, in a single `MULTI`. Turns older than the window are not returned. Without `maxTurns`, append only refreshes that TTL: a conversation that writes at least once per window never expires, the list grows without bound, and every `LRANGE 0 -1` gets slower even though `getTurns` still filters expired rows. Set `maxTurns` for long-lived conversations.
+- `keyPrefix` is required unless `redisKey` is provided. When both are set, `redisKey` wins.
 - `get`, `getTurns`, `append` and `clear` are async. `clear` needs a key; unlike the in-memory store it cannot clear every conversation.
 - A Redis error fails the turn. The store never falls back to memory.
 
-**Upgrading (breaking change):** `getAgent().recordAssistantMessage` and `getAgent().clearHistory` now return promises. Await them; otherwise a later read may not see the change and a store error goes unhandled.
+**Upgrading (breaking change):** `getAgent().clearHistory` now returns a promise. `getAgent().recordAssistantMessage` already returned a promise; it now awaits the store write. Await both; otherwise a later read may not see the change and a store error goes unhandled.
 
 Package exports also include `formatTurnsTranscript(turns, { now, userLabel, modelLabel })` (newest-first relative transcript; reverses turns and contents; skips non-text and `HOST_TOOLS:` digest parts), `buildCapabilitiesCatalog({ activeTools, availableTools })`, and `buildDomainExpertManifest({ serverName, serviceDescription, agentDescription, playbooks })` for hosts that need the helpers outside `processMessage`.
 

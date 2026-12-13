@@ -2,38 +2,45 @@ import { normalizeAppend, normalizeHistoryLimits } from './historyStore.js';
 
 /**
  * Redis-backed conversation history. Each conversation is one list with one JSON
- * entry per turn: `{ recordedAt: <epoch ms>, contents, toolNames }`. The list
- * expires a full window after its last append, and turns older than the window
- * are dropped on read. Redis errors reach the caller; there is no in-memory
- * fallback.
+ * entry per turn: `{ recordedAt: <epoch ms>, contents, toolNames }` (`toolNames`
+ * is required on stored rows; omitted `toolNames` is invalid, unlike
+ * `InMemoryHistoryStore.getTurns`). The list expires a full window after its
+ * last append, and turns older than the window are dropped on read. Without
+ * `maxTurns`, `append` only refreshes the key TTL: an active conversation that
+ * writes at least once per window never expires, the list grows without bound,
+ * and every `LRANGE 0 -1` gets slower even though `getTurns` filters expired
+ * rows. Prefer `maxTurns` for long-lived conversations. Redis errors reach the
+ * caller; there is no in-memory fallback.
  */
 export class RedisHistoryStore {
   /**
    * @param {{
    *   redis: import('ioredis').Redis,
-   *   keyPrefix: string,
+   *   keyPrefix?: string,
    *   windowMinutes: number,
    *   maxTurns?: number,
    *   redisKey?: (historyKey: string) => string,
    * }} options
-   *   `redisKey` returns the exact Redis key for a history key. Without it the
-   *   key is `keyPrefix` followed by the history key.
+   *   Provide `keyPrefix` and/or `redisKey`. `redisKey` returns the exact Redis
+   *   key for a history key and takes precedence when both are set. Without
+   *   `redisKey` the key is `keyPrefix` followed by the history key.
    */
   constructor (options = {}) {
     const { redis, keyPrefix, redisKey } = options;
     if (!redis) {
       throw new Error('redis client is required for RedisHistoryStore');
     }
-    if (typeof keyPrefix !== 'string' || !keyPrefix) {
-      throw new Error('keyPrefix is required for RedisHistoryStore');
-    }
     if (redisKey !== undefined && typeof redisKey !== 'function') {
       throw new Error('redisKey must be a function when provided');
+    }
+    const hasPrefix = typeof keyPrefix === 'string' && keyPrefix.length > 0;
+    if (!hasPrefix && redisKey === undefined) {
+      throw new Error('keyPrefix or redisKey is required for RedisHistoryStore');
     }
     const { windowMinutes, maxTurns } = normalizeHistoryLimits(options);
     this.windowMinutes = windowMinutes;
     this.maxTurns = maxTurns;
-    this.keyPrefix = keyPrefix;
+    this.keyPrefix = hasPrefix ? keyPrefix : '';
     this._redis = redis;
     this._redisKey = redisKey ?? null;
   }
@@ -130,6 +137,7 @@ export class RedisHistoryStore {
  * @param {string} row
  * @param {string} redisKey
  * @returns {{ recordedAt: Date, contents: Array<Object>, toolNames: string[] }}
+ *   `toolNames` must be present on the JSON row (an empty array is valid).
  */
 function parseTurn (row, redisKey) {
   const turn = JSON.parse(row);
