@@ -76,7 +76,7 @@ export class ExpressMcp {
    * @param {boolean} [options.agent.includeDomainManifest=true] - Append Turn-0 domain expert manifest (identity + playbooks) to systemInstruction; set false for raw unaugmented prompts
    * @param {import('../agents/modelAdapter.js').ModelAdapter} [options.agent.adapter] - Custom model adapter
    * @param {{ apiKey: string, model: string }} [options.agent.gemini] - Gemini config when adapter omitted
-   * @param {import('../agents/historyStore.js').InMemoryHistoryStore} [options.agent.history] - Custom history store
+   * @param {import('../agents/historyStore.js').InMemoryHistoryStore|import('../agents/redisHistoryStore.js').RedisHistoryStore|{ get: Function, append: Function }} [options.agent.history] - Custom history store (sync or async)
    * @param {number} [options.agent.historyWindowMinutes=60] - TTL for default in-memory history
    * @param {number} [options.agent.historyMaxTurns] - Max stored turns for default in-memory history (oldest first)
    * @param {'full'|'omit'|'digest'} [options.agent.historyToolTurns='full'] - Store tool-loop parts in history (`omit` keeps user text + final reply only; `digest` stores HOST_TOOLS JSON + reply via historyToolDigest)
@@ -459,7 +459,7 @@ export class ExpressMcp {
 
     if (recordToHistory && historyKey && this.agent && this.agent.history) {
       const userText = options.userText || `/${toolName}`;
-      this.agent.history.append(historyKey, [
+      await this.agent.history.append(historyKey, [
         { role: 'user', parts: [{ text: userText }] },
         { role: 'model', parts: [{ text: formattedText }] },
       ], {
@@ -507,7 +507,7 @@ export class ExpressMcp {
     if (typeof formattedText !== 'string') {
       throw new Error('formatResponse must return a string');
     }
-    this.agent.history.append(historyKey, [
+    await this.agent.history.append(historyKey, [
       { role: 'user', parts: [{ text: `/${toolName}` }] },
       { role: 'model', parts: [{ text: formattedText }] },
     ], {

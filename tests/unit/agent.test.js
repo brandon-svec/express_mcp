@@ -891,7 +891,7 @@ describe('Agent', () => {
     }
   });
 
-  it('clearHistory is a no-op when agent has no history store', () => {
+  it('clearHistory is a no-op when agent has no history store', async () => {
     const agent = new Agent({
       adapter: new FakeAdapter([]),
       toolRegistry: registry,
@@ -899,8 +899,8 @@ describe('Agent', () => {
       maxToolRounds: 8,
     });
 
-    assert.doesNotThrow(() => agent.clearHistory('k'));
-    assert.doesNotThrow(() => agent.clearHistory());
+    await agent.clearHistory('k');
+    await agent.clearHistory();
   });
 
   it('clearHistory clears a specific key in the history store', async () => {
@@ -914,7 +914,7 @@ describe('Agent', () => {
     });
 
     await agent.processMessage('chat:1', 'hello');
-    agent.clearHistory('chat:1');
+    await agent.clearHistory('chat:1');
 
     assert.deepStrictEqual(history.get('chat:1'), []);
   });

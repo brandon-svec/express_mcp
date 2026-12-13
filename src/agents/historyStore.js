@@ -6,21 +6,9 @@ export class InMemoryHistoryStore {
    * @param {{ windowMinutes?: number, maxTurns?: number }} [options]
    */
   constructor (options = {}) {
-    const windowMinutes = options.windowMinutes;
-    if (typeof windowMinutes !== 'number' || !Number.isInteger(windowMinutes) || windowMinutes <= 0) {
-      throw new Error(`Invalid history windowMinutes: ${windowMinutes}`);
-    }
+    const { windowMinutes, maxTurns } = normalizeHistoryLimits(options);
     this.windowMinutes = windowMinutes;
-
-    if (options.maxTurns !== undefined) {
-      const maxTurns = options.maxTurns;
-      if (typeof maxTurns !== 'number' || !Number.isInteger(maxTurns) || maxTurns < 1) {
-        throw new Error(`Invalid history maxTurns: ${maxTurns}`);
-      }
-      this.maxTurns = maxTurns;
-    } else {
-      this.maxTurns = null;
-    }
+    this.maxTurns = maxTurns;
 
     /** @type {Map<string, Array<{ recordedAt: Date, contents: Array<Object>, toolNames: string[] }>>} */
     this.turnsByKey = new Map();
@@ -84,32 +72,7 @@ export class InMemoryHistoryStore {
    * @param {{ recordedAt?: Date|number, toolNames?: string[] }} [options]
    */
   append (key, contents, options = {}) {
-    if (typeof key !== 'string' || !key) {
-      throw new Error('history key is required');
-    }
-    if (!Array.isArray(contents)) {
-      throw new Error('contents must be an array');
-    }
-    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
-      throw new Error('options must be a plain object when provided');
-    }
-    let recordedAt = new Date();
-    if (options.recordedAt !== undefined) {
-      recordedAt = normalizeRecordedAt(options.recordedAt);
-    }
-    /** @type {string[]} */
-    let toolNames = [];
-    if (options.toolNames !== undefined) {
-      if (!Array.isArray(options.toolNames)) {
-        throw new Error('toolNames must be an array when provided');
-      }
-      for (const name of options.toolNames) {
-        if (typeof name !== 'string' || name.length === 0) {
-          throw new Error('toolNames entries must be non-empty strings');
-        }
-      }
-      toolNames = [...options.toolNames];
-    }
+    const { recordedAt, toolNames } = normalizeAppend(key, contents, options);
     if (!this.turnsByKey.has(key)) {
       this.turnsByKey.set(key, []);
     }
@@ -134,6 +97,61 @@ export class InMemoryHistoryStore {
     }
     this.turnsByKey.delete(key);
   }
+}
+
+/**
+ * Validate the window and turn limit shared by the history stores.
+ *
+ * @param {{ windowMinutes?: number, maxTurns?: number }} options
+ * @returns {{ windowMinutes: number, maxTurns: number|null }}
+ */
+export function normalizeHistoryLimits (options) {
+  const { windowMinutes, maxTurns } = options;
+  if (typeof windowMinutes !== 'number' || !Number.isInteger(windowMinutes) || windowMinutes <= 0) {
+    throw new Error(`Invalid history windowMinutes: ${windowMinutes}`);
+  }
+  if (maxTurns !== undefined && (typeof maxTurns !== 'number' || !Number.isInteger(maxTurns) || maxTurns < 1)) {
+    throw new Error(`Invalid history maxTurns: ${maxTurns}`);
+  }
+  return { windowMinutes, maxTurns: maxTurns ?? null };
+}
+
+/**
+ * Validate the arguments of a history store `append`.
+ *
+ * @param {string} key
+ * @param {Array<Object>} contents
+ * @param {{ recordedAt?: Date|number, toolNames?: string[] }} options
+ * @returns {{ recordedAt: Date, toolNames: string[] }}
+ */
+export function normalizeAppend (key, contents, options) {
+  if (typeof key !== 'string' || !key) {
+    throw new Error('history key is required');
+  }
+  if (!Array.isArray(contents)) {
+    throw new Error('contents must be an array');
+  }
+  if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+    throw new Error('options must be a plain object when provided');
+  }
+  let recordedAt = new Date();
+  if (options.recordedAt !== undefined) {
+    recordedAt = normalizeRecordedAt(options.recordedAt);
+  }
+  /** @type {string[]} */
+  let toolNames = [];
+  if (options.toolNames !== undefined) {
+    if (!Array.isArray(options.toolNames)) {
+      throw new Error('toolNames must be an array when provided');
+    }
+    for (const name of options.toolNames) {
+      if (typeof name !== 'string' || name.length === 0) {
+        throw new Error('toolNames entries must be non-empty strings');
+      }
+    }
+    toolNames = [...options.toolNames];
+  }
+  return { recordedAt, toolNames };
 }
 
 /**

@@ -49,7 +49,8 @@ src/
 │   ├── agent.js            # In-process tool-calling agent
 │   ├── manifest.js         # Turn-0 domain expert manifest builder
 │   ├── geminiAdapter.js
-│   └── historyStore.js
+│   ├── historyStore.js
+│   └── redisHistoryStore.js
 ├── classes/
 │   ├── index.js            # Class exports
 │   ├── expressMcp.js         # Main ExpressMcp class
