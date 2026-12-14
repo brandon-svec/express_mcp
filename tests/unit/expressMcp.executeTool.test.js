@@ -43,6 +43,42 @@ class PlainTool extends BaseTool {
 }
 
 describe('ExpressMcp.executeTool', () => {
+  it('fails with the history store error when an asynchronous append rejects', async () => {
+    const failure = new Error('redis down');
+    const mcp = new ExpressMcp(getTestExpressMcpOptions({
+      enableKnowledgeBase: false,
+      agent: {
+        enabled: true,
+        allowUnauthenticated: true,
+        systemInstruction: 'test',
+        adapter: new FakeAdapter(),
+        exposeTool: false,
+        history: {
+          get: async () => [],
+          append: async () => {
+            throw failure;
+          },
+        },
+      },
+    }));
+    mcp.registerTool(new PlainTool());
+
+    for (const record of [
+      () => mcp.executeTool('plain', {}, { historyKey: 'host:1' }),
+      () => mcp._recordMcpToolCallToHistory({
+        toolName: 'plain', args: {}, result: { value: 1 }, conversationId: 'c1', user: null,
+      }),
+    ]) {
+      let caught = null;
+      try {
+        await record();
+      } catch (err) {
+        caught = err;
+      }
+      assert.strictEqual(caught, failure);
+    }
+  });
+
   it('executes a CommandTool and records history when historyKey is set', async () => {
     const mcp = new ExpressMcp(getTestExpressMcpOptions({
       enableKnowledgeBase: false,

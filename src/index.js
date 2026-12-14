@@ -40,6 +40,7 @@ export {
   ModelAdapter,
   GeminiAdapter,
   InMemoryHistoryStore,
+  RedisHistoryStore,
   formatTurnsTranscript,
   buildCapabilitiesCatalog,
   buildDomainExpertManifest,

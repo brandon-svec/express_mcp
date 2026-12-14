@@ -2,6 +2,7 @@ import { assert } from 'chai';
 import {
   InMemoryHistoryStore,
   formatTurnsTranscript,
+  normalizeAppend,
 } from '../../src/agents/historyStore.js';
 
 describe('InMemoryHistoryStore', () => {
@@ -255,6 +256,18 @@ describe('InMemoryHistoryStore', () => {
     assert.deepStrictEqual(store.get('k'), [
       { role: 'user', parts: [{ text: 'hello' }] },
     ]);
+  });
+});
+
+describe('normalizeAppend', () => {
+  it('defaults options and rejects a non-object', () => {
+    const withoutOptions = normalizeAppend('k', [{ role: 'user', parts: [{ text: 'hi' }] }]);
+    assert.instanceOf(withoutOptions.recordedAt, Date);
+    assert.deepStrictEqual(withoutOptions.toolNames, []);
+    assert.throws(
+      () => normalizeAppend('k', [], null),
+      /options must be a plain object when provided/,
+    );
   });
 });
 

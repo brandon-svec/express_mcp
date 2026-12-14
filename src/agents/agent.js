@@ -372,7 +372,8 @@ export class Agent {
    * @param {import('./modelAdapter.js').ModelAdapter} options.adapter
    * @param {import('../classes/toolRegistry.js').ToolRegistry} options.toolRegistry
    * @param {string} options.systemInstruction
-   * @param {import('./historyStore.js').InMemoryHistoryStore|{ get: Function, append: Function }} [options.history]
+   * @param {import('./historyStore.js').InMemoryHistoryStore|import('./redisHistoryStore.js').RedisHistoryStore|{ get: Function, append: Function }} [options.history]
+   *   `get`, `append` and `clear` may return a value or a promise
    * @param {number} [options.maxToolRounds]
    * @param {string[]} [options.excludeTools]
    * @param {string[]} [options.toolAllowlist] - When set, only these tool names are available
@@ -1077,7 +1078,7 @@ export class Agent {
     /** @type {Object} */
     let turnOptions = options;
 
-    const priorHistory = this.history ? this.history.get(historyKey) : [];
+    const priorHistory = this.history ? await this.history.get(historyKey) : [];
 
     const isNewSession = priorHistory.length === 0 && !this._sessionStartKeys.has(historyKey);
     if (this.hookRegistry && isNewSession) {
@@ -1135,7 +1136,7 @@ export class Agent {
         storedUserText = options.historyUserText;
       }
       if (appendHistory && this.history) {
-        this.history.append(
+        await this.history.append(
           historyKey,
           [
             { role: 'user', parts: [{ text: storedUserText }] },
@@ -1667,7 +1668,7 @@ export class Agent {
 
       turnContents.push({ role: 'model', parts: [{ text: replyText }] });
       if (appendHistory && this.history) {
-        this.history.append(
+        await this.history.append(
           historyKey,
           contentsForHistory(turnContents, historyUserText, this.historyToolTurns, {
             toolDigests,
@@ -1707,7 +1708,7 @@ export class Agent {
     }
     turnContents.push({ role: 'model', parts: [{ text: exhaustedReply }] });
     if (appendHistory && this.history) {
-      this.history.append(
+      await this.history.append(
         historyKey,
         contentsForHistory(turnContents, historyUserText, this.historyToolTurns, {
           toolDigests,
@@ -1794,24 +1795,29 @@ export class Agent {
     if (options.recordedAt !== undefined) {
       appendOptions.recordedAt = normalizeRecordedAt(options.recordedAt);
     }
-    this.history.append(historyKey, [
+    await this.history.append(historyKey, [
       { role: 'model', parts: [{ text }] },
     ], appendOptions);
   }
 
   /**
    * Clear stored history (for tests).
-   * @param {string} [historyKey]
+   * @param {string} [historyKey] - omit to clear all keys, if the store supports it
+   * @returns {Promise<void>}
    */
-  clearHistory (historyKey) {
-    if (historyKey === undefined) {
-      this._sessionStartKeys.clear();
-    } else if (typeof historyKey === 'string' && historyKey) {
-      this._sessionStartKeys.delete(historyKey);
-    }
+  async clearHistory (historyKey) {
+    const forgetSessionStart = () => {
+      if (historyKey === undefined) {
+        this._sessionStartKeys.clear();
+      } else if (typeof historyKey === 'string' && historyKey) {
+        this._sessionStartKeys.delete(historyKey);
+      }
+    };
     if (!this.history || typeof this.history.clear !== 'function') {
+      forgetSessionStart();
       return;
     }
-    this.history.clear(historyKey);
+    await this.history.clear(historyKey);
+    forgetSessionStart();
   }
 }

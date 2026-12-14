@@ -357,9 +357,40 @@ The default in-memory history store (`InMemoryHistoryStore`) exposes:
 - `getTurns(key)` — pruned `Array<{ recordedAt: Date, contents }>` as **detached copies** (safe to `.reverse()` without mutating store order).
 - `append(key, contents, { recordedAt? })` — optional `recordedAt` as a `Date` or epoch millis (defaults to `new Date()`).
 
+#### Custom and Redis history stores
+
+Pass your own store as `agent.history` (or `history` on `new Agent`). It needs `get(key)` and `append(key, contents, options)`, plus `clear(key)` if you call `clearHistory`. Each may return a value or a promise: the agent waits for it, and an error fails the turn. A turn that throws, such as a reply blocked by the `Stop` hook, is never saved.
+
+`InMemoryHistoryStore` loses its contents when the process restarts. `RedisHistoryStore` keeps them in Redis (`ioredis` is an optional peer dependency):
+
+```javascript
+import Redis from 'ioredis';
+import { ExpressMcp, RedisHistoryStore } from '@brandon-svec/express_mcp';
+
+const history = new RedisHistoryStore({
+  redis: new Redis(process.env.REDIS_URL),
+  keyPrefix: 'my-service:history:', // Redis key is keyPrefix + history key
+  windowMinutes: 60,
+  maxTurns: 8,                      // optional
+  // redisKey: (historyKey) => `my-service:${historyKey}`, // optional: the exact key, instead of keyPrefix
+});
+
+const expressMcp = new ExpressMcp({
+  agent: { enabled: true, history, /* ... */ },
+});
+```
+
+- Each conversation is one Redis list with one JSON entry per turn: `{ recordedAt, contents, toolNames }` (`recordedAt` in epoch milliseconds). Host-written rows must include a `toolNames` array (empty is fine); omitted `toolNames` is invalid on read, unlike `InMemoryHistoryStore.getTurns`.
+- `append` pushes the turn, trims to `maxTurns` when set, and sets the list to expire one window later, in a single `MULTI`. Turns older than the window are not returned. Without `maxTurns`, append only refreshes that TTL: a conversation that writes at least once per window never expires, the list grows without bound, and every `LRANGE 0 -1` gets slower even though `getTurns` still filters expired rows. Set `maxTurns` for long-lived conversations.
+- `keyPrefix` is required unless `redisKey` is provided. When both are set, `redisKey` wins.
+- `get`, `getTurns`, `append` and `clear` are async. `clear` needs a key; unlike the in-memory store it cannot clear every conversation.
+- A Redis error fails the turn. The store never falls back to memory.
+
+**Upgrading (breaking change):** `getAgent().clearHistory` now returns a promise. `getAgent().recordAssistantMessage` already returned a promise; it now awaits the store write. Await both; otherwise a later read may not see the change and a store error goes unhandled.
+
 Package exports also include `formatTurnsTranscript(turns, { now, userLabel, modelLabel })` (newest-first relative transcript; reverses turns and contents; skips non-text and `HOST_TOOLS:` digest parts), `buildCapabilitiesCatalog({ activeTools, availableTools })`, and `buildDomainExpertManifest({ serverName, serviceDescription, agentDescription, playbooks })` for hosts that need the helpers outside `processMessage`.
 
-For **host-initiated agent speech** (proactive reminders, notifications) that must appear in the next turn’s conversation history without calling the LLM, use `getAgent().recordAssistantMessage(historyKey, text, { recordedAt? })`. That method requires a history store and throws if none is configured. When recorded model turns leave history starting with a `model` role, `processMessage` prepends a synthetic user `[continued]` turn before calling Gemini so contents remain valid. Schema and tool execution errors are returned to the model as `{ ok: false, error }` functionResponses so further `maxToolRounds` can fix args and retry (same recovery Cursor gets over MCP JSON-RPC).
+For **host-initiated agent speech** (proactive reminders, notifications) that must appear in the next turn’s conversation history without calling the LLM, use `getAgent().recordAssistantMessage(historyKey, text, { recordedAt? })`. That method returns a promise (await it), requires a history store and rejects if none is configured. When recorded model turns leave history starting with a `model` role, `processMessage` prepends a synthetic user `[continued]` turn before calling Gemini so contents remain valid. Schema and tool execution errors are returned to the model as `{ ok: false, error }` functionResponses so further `maxToolRounds` can fix args and retry (same recovery Cursor gets over MCP JSON-RPC).
 
 Set `loggerOptions.level` to `trace` to log the exact model request (`contents`, `systemInstruction`, `toolDeclarations`) plus a per-content size breakdown before each generate. Trace payloads include raw user content. At `info`, each completed turn logs character totals (`contentsChars`, `systemInstructionChars`, `toolDeclarationChars`, `historyTurns`, `toolCount`, `escalated`) without the request body.
 
