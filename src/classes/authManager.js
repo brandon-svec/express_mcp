@@ -159,7 +159,9 @@ export class AuthManager {
    * @param {string[]} [options.allowedUsers] - Optional email/login allowlist (empty = allow all)
    * @param {string} [options.loginStateExpiresIn='10m'] - TTL for pending standalone login sessions
    * @param {function(user: Object, jwt: string, context: Object): (void|Promise<void>)} [options.onTokenIssued]
-   * @param {string} [options.postLoginRedirectUrl] - Redirect browser after standalone OAuth (not MCP PKCE flow)
+   * @param {string|((user: object, context: object) => string|Promise<string>)} [options.postLoginRedirectUrl] -
+   *   Redirect browser after standalone OAuth (not MCP PKCE flow). A string, or a function
+   *   `(user, context) => url` called after onTokenIssued; must yield a non-empty http(s) URL.
    * @param {string} [options.forbiddenPageUrl] - Redirect browser when standalone OAuth succeeds but the user is not authorized
    * @param {string[]} [options.allowedRedirectUris] - Extra exact redirect URIs allowed for DCR
    * @param {string[]} [options.trustedRedirectHosts] - Extra https hosts merged with library defaults
@@ -233,10 +235,17 @@ export class AuthManager {
       throw new Error('sessionStore is required for AuthManager');
     }
     this.sessionStore = options.sessionStore;
+    const redirectOpt = options.postLoginRedirectUrl;
+    if (redirectOpt !== undefined && redirectOpt !== null &&
+        typeof redirectOpt !== 'string' && typeof redirectOpt !== 'function') {
+      throw new Error('postLoginRedirectUrl must be a string or a function (user, context) => url');
+    }
     this.postLoginRedirectUrl =
-      typeof options.postLoginRedirectUrl === 'string' && options.postLoginRedirectUrl.trim()
-        ? options.postLoginRedirectUrl.trim()
-        : null;
+      typeof redirectOpt === 'function'
+        ? redirectOpt
+        : typeof redirectOpt === 'string' && redirectOpt.trim()
+          ? redirectOpt.trim()
+          : null;
     this.forbiddenPageUrl =
       typeof options.forbiddenPageUrl === 'string' && options.forbiddenPageUrl.trim()
         ? options.forbiddenPageUrl.trim()
@@ -451,6 +460,48 @@ export class AuthManager {
       scopes,
       updatedAt: new Date().toISOString()
     });
+  }
+
+  /**
+   * Resolve the post-login redirect target for a completed sign-in.
+   * Calls the configured function (awaited) or returns the configured string.
+   * Throws (after logging the reason) when the function throws or the result is not a
+   * non-empty http(s) URL; there is deliberately no fallback.
+   * @param {object} user
+   * @param {object} context - Context given to POST /login-url
+   * @returns {Promise<string>}
+   */
+  async _resolvePostLoginRedirect(user, context) {
+    const opt = this.postLoginRedirectUrl;
+    let result = opt;
+    try {
+      if (typeof opt === 'function') {
+        result = await opt(user, context);
+      }
+    } catch (err) {
+      this.logger.error?.(
+        { err: err.message },
+        'postLoginRedirectUrl function threw'
+      );
+      throw new Error('Could not determine where to send you after sign-in');
+    }
+    let valid = false;
+    if (typeof result === 'string' && result.trim()) {
+      try {
+        const u = new URL(result.trim());
+        valid = u.protocol === 'http:' || u.protocol === 'https:';
+      } catch {
+        valid = false;
+      }
+    }
+    if (!valid) {
+      this.logger.error?.(
+        { resultType: result === null ? 'null' : typeof result },
+        'postLoginRedirectUrl did not resolve to a non-empty http(s) URL'
+      );
+      throw new Error('Could not determine where to send you after sign-in');
+    }
+    return result.trim();
   }
 
   /**
@@ -1732,7 +1783,9 @@ export class AuthManager {
             );
           }
           if (this.postLoginRedirectUrl) {
-            return res.redirect(this.postLoginRedirectUrl);
+            return res.redirect(
+              await this._resolvePostLoginRedirect(user, standalonePending.context || {})
+            );
           }
           return res.send(
             `<html><body><h1>Google connected</h1><p>Signed in as ${escapeHtml(user.email || user.login)}. You can close this window.</p></body></html>`
@@ -1777,7 +1830,7 @@ export class AuthManager {
           }
         }
         if (this.postLoginRedirectUrl) {
-          return res.redirect(this.postLoginRedirectUrl);
+          return res.redirect(await this._resolvePostLoginRedirect(user, ctx));
         }
         res.send(
           this._renderSuccessPage(user, token, {

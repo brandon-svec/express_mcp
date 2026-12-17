@@ -37,7 +37,10 @@ function requireNonEmptyString(value, label) {
  * @param {string} [input.mcpPath] - Alias for resourcePath
  * @param {string} [input.loginStateExpiresIn] - Pending standalone login session TTL (e.g. `10m`)
  * @param {Function} [input.onTokenIssued] - Callback after standalone OAuth (user, jwt, context)
- * @param {string} [input.postLoginRedirectUrl] - HTTP redirect after standalone OAuth (e.g. https://t.me/BotName)
+ * @param {string|((user: object, context: object) => string|Promise<string>)} [input.postLoginRedirectUrl] -
+ *   HTTP redirect after standalone OAuth. A string (e.g. https://t.me/BotName) or a function
+ *   `(user, context) => url` (sync or async) that picks the URL per sign-in; it must return a
+ *   non-empty http(s) URL or the sign-in fails with an error page. Any other type throws.
  * @param {string} [input.forbiddenPageUrl] - HTTP redirect when standalone OAuth succeeds but the user is not authorized
  * @param {Object} [input.sessionStore] - Standalone session store (InMemory or Redis)
  * @param {string[]} [input.allowedRedirectUris] - Exact-match redirect URIs allowed for DCR
@@ -90,8 +93,16 @@ export function buildAuthOptions(input = {}) {
   if (typeof input.onTokenIssued === 'function') {
     auth.onTokenIssued = input.onTokenIssued;
   }
-  if (typeof input.postLoginRedirectUrl === 'string' && input.postLoginRedirectUrl.trim()) {
-    auth.postLoginRedirectUrl = input.postLoginRedirectUrl.trim();
+  if (input.postLoginRedirectUrl !== undefined && input.postLoginRedirectUrl !== null) {
+    if (typeof input.postLoginRedirectUrl === 'function') {
+      auth.postLoginRedirectUrl = input.postLoginRedirectUrl;
+    } else if (typeof input.postLoginRedirectUrl === 'string') {
+      if (input.postLoginRedirectUrl.trim()) {
+        auth.postLoginRedirectUrl = input.postLoginRedirectUrl.trim();
+      }
+    } else {
+      throw new Error('postLoginRedirectUrl must be a string or a function (user, context) => url');
+    }
   }
   if (typeof input.forbiddenPageUrl === 'string' && input.forbiddenPageUrl.trim()) {
     auth.forbiddenPageUrl = input.forbiddenPageUrl.trim();

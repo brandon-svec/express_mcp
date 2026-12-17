@@ -128,6 +128,22 @@ describe('buildAuthOptions', () => {
     assert.strictEqual(auth.postLoginRedirectUrl, 'https://t.me/example_bot');
   });
 
+  it('preserves a postLoginRedirectUrl function as given', () => {
+    const fn = () => 'https://t.me/example_bot';
+    const auth = buildAuthOptions(validInput({ postLoginRedirectUrl: fn }));
+
+    assert.strictEqual(auth.postLoginRedirectUrl, fn);
+  });
+
+  it('throws when postLoginRedirectUrl is neither a string nor a function', () => {
+    for (const bad of [42, {}, true, []]) {
+      assert.throws(
+        () => buildAuthOptions(validInput({ postLoginRedirectUrl: bad })),
+        /postLoginRedirectUrl must be a string or a function/
+      );
+    }
+  });
+
   it('preserves forbiddenPageUrl for unauthorized standalone OAuth', () => {
     const auth = buildAuthOptions(
       validInput({

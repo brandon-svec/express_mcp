@@ -47,7 +47,7 @@ app.listen(3000);
 | `resourcePath` | No | Default `/mcp`; mount path for MCP + OAuth metadata |
 | `loginStateExpiresIn` | No | TTL for pending standalone login sessions (default `10m`) |
 | `onTokenIssued` | No | `async (user, jwt, context) => {}` after standalone OAuth (not MCP PKCE) |
-| `postLoginRedirectUrl` | No | Browser redirect after standalone OAuth (e.g. `https://t.me/YourBot`) |
+| `postLoginRedirectUrl` | No | Browser redirect after standalone OAuth. A string (e.g. `https://t.me/YourBot`) or a function `(user, context) => url` (sync or async) to choose the URL per sign-in; see [Per-sign-in redirect](#per-sign-in-redirect) |
 | `forbiddenPageUrl` | No | Browser redirect when standalone OAuth succeeds but the user is not authorized. When unset, the callback returns a bare 403 HTML page |
 | `sessionStore` | Yes | `InMemoryStandaloneSessionStore` or `RedisStandaloneSessionStore` — pending + active standalone sessions; PKCE Bearer tokens keyed by JWT `jti` |
 | `allowedRedirectUris` | No | Exact-match redirect URIs allowed for Dynamic Client Registration |
@@ -242,6 +242,22 @@ The login URL does **not** embed a signed JWT. Optional `context` values are sto
 Host apps pass the same `context` object they sent to `POST /login-url` for lookup — no separate mapping store required.
 
 If `postLoginRedirectUrl` is set, the browser is redirected there instead of the default success HTML page.
+
+### Per-sign-in redirect
+
+`postLoginRedirectUrl` may be a function `(user, context) => url` (sync or async). It receives the signed-in user and the same `context` the host sent to `POST /login-url` (the object `onTokenIssued` also gets), and is called after `onTokenIssued`. It applies to both the standalone sign-in and the Google-grant (`/google-grant-url`) redirects. Use it when several apps share one server, e.g. send Telegram users back to Telegram and everyone else to a default page:
+
+```js
+auth: {
+  // ...
+  postLoginRedirectUrl: (user, context) =>
+    context.telegram_chat_id
+      ? 'https://t.me/YourBot'
+      : 'https://app.example.com/signed-in' // Discord, web, CLI
+}
+```
+
+The function must always return a non-empty `http(s)` URL string. If it throws, or returns anything else (`''`, `null`, a non-URL, a non-http(s) scheme), the library logs an error with the reason and shows the "Authentication failed" page (HTTP 500). There is no silent fallback to a default page, so handle every context in your function. A value that is neither a string nor a function throws at setup. A plain string behaves as before.
 
 If standalone OAuth succeeds but the user is not authorized, and `forbiddenPageUrl` is set, the browser is redirected there instead of the default 403 HTML page.
 
