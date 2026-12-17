@@ -161,7 +161,7 @@ export class AuthManager {
    * @param {function(user: Object, jwt: string, context: Object): (void|Promise<void>)} [options.onTokenIssued]
    * @param {string|((user: object, context: object) => string|Promise<string>)} [options.postLoginRedirectUrl] -
    *   Redirect browser after standalone OAuth (not MCP PKCE flow). A string, or a function
-   *   `(user, context) => url` called after onTokenIssued; must yield a non-empty http(s) URL.
+   *   `(user, context) => url` called after onTokenIssued; must yield an absolute http(s) URL or a same-site path.
    * @param {string} [options.forbiddenPageUrl] - Redirect browser when standalone OAuth succeeds but the user is not authorized
    * @param {string[]} [options.allowedRedirectUris] - Extra exact redirect URIs allowed for DCR
    * @param {string[]} [options.trustedRedirectHosts] - Extra https hosts merged with library defaults
@@ -465,19 +465,22 @@ export class AuthManager {
   /**
    * Resolve the post-login redirect target for a completed sign-in.
    * Calls the configured function (awaited) or returns the configured string.
-   * Throws (after logging the reason) when the function throws or the result is not a
-   * non-empty http(s) URL; there is deliberately no fallback.
+   * A configured string is returned as-is. A function's result must be an absolute
+   * http(s) URL or a same-site path (single leading "/"); otherwise it throws after logging the
+   * reason. There is deliberately no fallback.
    * @param {object} user
    * @param {object} context - Context given to POST /login-url
    * @returns {Promise<string>}
    */
   async _resolvePostLoginRedirect(user, context) {
     const opt = this.postLoginRedirectUrl;
-    let result = opt;
+    if (typeof opt !== 'function') {
+      // Configured string: redirect exactly as in 0.20.0, no extra validation.
+      return opt;
+    }
+    let result;
     try {
-      if (typeof opt === 'function') {
-        result = await opt(user, context);
-      }
+      result = await opt(user, context);
     } catch (err) {
       this.logger.error?.(
         { err: err.message },
@@ -487,17 +490,23 @@ export class AuthManager {
     }
     let valid = false;
     if (typeof result === 'string' && result.trim()) {
-      try {
-        const u = new URL(result.trim());
-        valid = u.protocol === 'http:' || u.protocol === 'https:';
-      } catch {
-        valid = false;
+      const value = result.trim();
+      if (value.startsWith('/')) {
+        // Same-site path: a single leading "/" only (rejects "//host" and "/\host").
+        valid = !value.startsWith('//') && !value.startsWith('/\\');
+      } else {
+        try {
+          const u = new URL(value);
+          valid = u.protocol === 'http:' || u.protocol === 'https:';
+        } catch {
+          valid = false;
+        }
       }
     }
     if (!valid) {
       this.logger.error?.(
         { resultType: result === null ? 'null' : typeof result },
-        'postLoginRedirectUrl did not resolve to a non-empty http(s) URL'
+        'postLoginRedirectUrl function did not return an http(s) URL or same-site path'
       );
       throw new Error('Could not determine where to send you after sign-in');
     }

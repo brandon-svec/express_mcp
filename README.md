@@ -239,7 +239,7 @@ if (auth) {
 }
 ```
 
-`postLoginRedirectUrl` can be a string or a per-sign-in function `(user, context) => url` (must return an `http(s)` URL; failures show the "Authentication failed" page, no fallback):
+`postLoginRedirectUrl` can be a string or a per-sign-in function `(user, context) => url` (must return an absolute `http(s)` URL or a same-site `/path`; failures show the "Authentication failed" page, no fallback):
 
 ```js
 postLoginRedirectUrl: (user, context) =>

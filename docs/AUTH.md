@@ -257,7 +257,7 @@ auth: {
 }
 ```
 
-The function must always return a non-empty `http(s)` URL string. If it throws, or returns anything else (`''`, `null`, a non-URL, a non-http(s) scheme), the library logs an error with the reason and shows the "Authentication failed" page (HTTP 500). There is no silent fallback to a default page, so handle every context in your function. A value that is neither a string nor a function throws at setup. A plain string behaves as before.
+The function must always return an absolute `http(s)` URL or a same-site path starting with a single `/` (e.g. `/signed-in`; `//host` and `/\host` are rejected). If it throws, or returns anything else (`''`, `null`, a non-URL, a non-http(s) scheme), the library logs an error with the reason and shows the "Authentication failed" page (HTTP 500). There is no silent fallback to a default page, so handle every context in your function. A value that is neither a string nor a function throws at setup. A plain string behaves as before (redirected to as configured, including relative paths).
 
 If standalone OAuth succeeds but the user is not authorized, and `forbiddenPageUrl` is set, the browser is redirected there instead of the default 403 HTML page.
 

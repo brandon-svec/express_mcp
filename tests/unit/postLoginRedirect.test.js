@@ -50,6 +50,20 @@ describe('postLoginRedirectUrl', () => {
     expect(res.headers.location).to.equal('https://t.me/bot');
   });
 
+  it('relative string is redirected to unchanged (0.20.0 behavior)', async () => {
+    const { app, authManager } = setup('/auth/complete');
+    const res = await signIn(app, authManager, { a: '1' });
+    expect(res.status).to.equal(302);
+    expect(res.headers.location).to.equal('/auth/complete');
+  });
+
+  it('function may return a same-site path', async () => {
+    const { app, authManager } = setup(() => '/done');
+    const res = await signIn(app, authManager, { a: '1' });
+    expect(res.status).to.equal(302);
+    expect(res.headers.location).to.equal('/done');
+  });
+
   it('function receives user and context; result is used (async ok)', async () => {
     const calls = [];
     const { app, authManager } = setup(async (user, context) => {
@@ -137,6 +151,8 @@ describe('postLoginRedirectUrl', () => {
     ['empty string', ''],
     ['null', null],
     ['non-URL', 'not a url'],
+    ['protocol-relative //evil.com', '//evil.com'],
+    ['backslash /\\evil.com', '/\\evil.com'],
     ['non-http scheme', 'javascript:alert(1)'],
     ['non-string', 42],
     ['throw', () => {
