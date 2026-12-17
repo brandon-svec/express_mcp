@@ -239,6 +239,13 @@ if (auth) {
 }
 ```
 
+`postLoginRedirectUrl` can be a string or a per-sign-in function `(user, context) => url` (must return an `http(s)` URL; failures show the "Authentication failed" page, no fallback):
+
+```js
+postLoginRedirectUrl: (user, context) =>
+  context.telegram_chat_id ? 'https://t.me/YourBot' : 'https://app.example.com/signed-in'
+```
+
 Env vars: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `JWT_SECRET`, `SESSION_SECRET`. Optional: `JWT_EXPIRES_IN`, `AUTH_ALLOWED_USERS`, `OAUTH_CALLBACK_URL`.
 
 ### Gemini Spark Connected Apps
