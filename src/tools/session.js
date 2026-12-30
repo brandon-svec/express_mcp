@@ -17,8 +17,9 @@ function jwtTimestampToIso(unixSeconds) {
 export class SessionTool extends BaseTool {
   /**
    * @param {import('../classes/authManager.js').AuthManager} authManager
+   * @param {{ exposeLibraryDetails?: boolean }} [options]
    */
-  constructor(authManager) {
+  constructor(authManager, { exposeLibraryDetails = false } = {}) {
     super(
       'session',
       'Session management: who_am_i returns the current authenticated user with token issuedAt and expiresAt; reset_session invalidates this token and forces re-authentication.',
@@ -36,6 +37,7 @@ export class SessionTool extends BaseTool {
       }
     );
     this._authManager = authManager;
+    this._exposeLibraryDetails = exposeLibraryDetails === true;
   }
 
   async execute(args, context) {
@@ -88,11 +90,12 @@ export class SessionTool extends BaseTool {
       }
 
       const revoked = await this._authManager.deactivateVerifiedSessionByJti(jti);
+      const clearedMessage = this._exposeLibraryDetails
+        ? 'Session cleared. Reconnect your MCP server in Cursor to re-authenticate.'
+        : 'Session cleared. Reconnect your MCP client to re-authenticate.';
       return {
         revoked,
-        message: revoked
-          ? 'Session cleared. Reconnect your MCP server in Cursor to re-authenticate.'
-          : 'No active session found for this token.',
+        message: revoked ? clearedMessage : 'No active session found for this token.',
       };
     }
 

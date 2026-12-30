@@ -183,8 +183,8 @@ export const EXPECTED_RESPONSES = {
         resources: {}
       },
       serverInfo: {
-        name: '@express-mcp/express-mcp',
-        version: '0.0.2'
+        name: 'mcp-server',
+        version: '0.0.0'
       }
     }
   },

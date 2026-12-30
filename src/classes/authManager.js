@@ -168,6 +168,7 @@ export class AuthManager {
    * @param {boolean} [options.allowAnyHttpsRedirect=false] - When true, accept any https redirect URI
    * @param {boolean} [options.showTokenOnSuccessPage=false] - Embed Bearer JWT in standalone success HTML (local dev only)
    * @param {boolean} [options.enableDebugEndpoint=false] - Mount GET /auth/debug
+   * @param {boolean} [options.exposeLibraryDetails=false] - Let visitors tell that this library runs the server
    * @param {import('../stores/inMemoryStandaloneSessionStore.js').InMemoryStandaloneSessionStore|import('../stores/redisStandaloneSessionStore.js').RedisStandaloneSessionStore} options.sessionStore
    * @param {string[]} [options.googleExtraScopes] - Extra Google scopes available via incremental consent (not requested on every login)
    * @param {string} [options.idpTokenEncryptionKey] - Secret (≥32 chars) used to encrypt stored Google refresh tokens; required when googleExtraScopes is set
@@ -204,6 +205,7 @@ export class AuthManager {
     this.allowAnyHttpsRedirect = options.allowAnyHttpsRedirect === true;
     this.showTokenOnSuccessPage = options.showTokenOnSuccessPage === true;
     this.enableDebugEndpoint = options.enableDebugEndpoint === true;
+    this.exposeLibraryDetails = options.exposeLibraryDetails === true;
 
     if (!options.issuer || typeof options.issuer !== 'string' || !options.issuer.trim()) {
       throw new Error('issuer is required for MCP OAuth authorization server');
@@ -733,7 +735,7 @@ export class AuthManager {
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${accessToken}`,
-        'User-Agent': 'express-mcp-auth'
+        'User-Agent': this._identityProviderUserAgent()
       }
     });
 
@@ -752,6 +754,14 @@ export class AuthManager {
   }
 
   /**
+   * @returns {string} User-Agent sent to identity providers
+   * @private
+   */
+  _identityProviderUserAgent() {
+    return this.exposeLibraryDetails ? 'express-mcp-auth' : 'mcp-oauth-client';
+  }
+
+  /**
    * @param {string} accessToken
    * @param {Object} meta
    * @returns {Promise<string|null>}
@@ -762,7 +772,7 @@ export class AuthManager {
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${accessToken}`,
-        'User-Agent': 'express-mcp-auth'
+        'User-Agent': this._identityProviderUserAgent()
       }
     });
 
@@ -962,6 +972,8 @@ export class AuthManager {
    * @private
    */
   _renderCustomSchemeOAuthCompletePage(redirectTarget) {
+    const returnTo = this.exposeLibraryDetails ? 'Cursor' : 'your application';
+    const opening = this.exposeLibraryDetails ? 'Cursor' : 'application';
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -969,8 +981,8 @@ export class AuthManager {
   <title>Authentication complete</title>
 </head>
 <body>
-  <p>Authentication complete. Return to Cursor.</p>
-  <p id="status">Opening Cursor…</p>
+  <p>Authentication complete. Return to ${returnTo}.</p>
+  <p id="status">Opening ${opening}…</p>
   <script>
     (function () {
       var target = ${JSON.stringify(redirectTarget)};
@@ -981,7 +993,7 @@ export class AuthManager {
       setTimeout(function () {
         var status = document.getElementById('status');
         if (status) {
-          status.textContent = 'You can close this tab and return to Cursor.';
+          status.textContent = 'You can close this tab and return to ${returnTo}.';
         }
       }, 1500);
     })();
@@ -1286,8 +1298,9 @@ export class AuthManager {
         );
         return res.status(400).json({
           error: 'invalid_redirect_uri',
-          error_description:
-            'redirect_uris must be loopback http(s), a private-use URI scheme, an https host in the trusted agent list, or listed in auth.allowedRedirectUris (set auth.allowAnyHttpsRedirect to accept any https)'
+          error_description: this.exposeLibraryDetails
+            ? 'redirect_uris must be loopback http(s), a private-use URI scheme, an https host in the trusted agent list, or listed in auth.allowedRedirectUris (set auth.allowAnyHttpsRedirect to accept any https)'
+            : 'One or more redirect_uris are not allowed by server policy'
         });
       }
 
@@ -1845,18 +1858,21 @@ export class AuthManager {
       }
     });
 
-    router.post('/google-grant-url', async (req, res) => {
-      try {
-        const { scopes, context, sub } = req.body || {};
-        const result = await this.createGoogleGrantUrl({ scopes, context, sub });
-        return res.json(result);
-      } catch (err) {
-        return res.status(400).json({
-          error: 'invalid_request',
-          error_description: err.message
-        });
-      }
-    });
+    // Without extra scopes the route only answers with a library-specific error.
+    if (this.googleExtraScopes.length > 0 || this.exposeLibraryDetails) {
+      router.post('/google-grant-url', async (req, res) => {
+        try {
+          const { scopes, context, sub } = req.body || {};
+          const result = await this.createGoogleGrantUrl({ scopes, context, sub });
+          return res.json(result);
+        } catch (err) {
+          return res.status(400).json({
+            error: 'invalid_request',
+            error_description: err.message
+          });
+        }
+      });
+    }
 
     router.get('/logout', (req, res) => {
       req.session.destroy(() => {

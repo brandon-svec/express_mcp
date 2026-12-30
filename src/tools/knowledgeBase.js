@@ -150,7 +150,11 @@ export class KnowledgeBaseListTool extends BaseKnowledgeBaseTool {
  * Tool for getting a specific document from the knowledge base
  */
 export class KnowledgeBaseGetTool extends BaseKnowledgeBaseTool {
-  constructor(knowledgeBase) {
+  /**
+   * @param {Object} knowledgeBase
+   * @param {{ exposeLibraryDetails?: boolean }} [options]
+   */
+  constructor(knowledgeBase, { exposeLibraryDetails = false } = {}) {
     const baseDescription = 'Get a specific document from the knowledge base';
     super('kb_get', baseDescription, knowledgeBase);
     this.inputSchema = {
@@ -158,7 +162,9 @@ export class KnowledgeBaseGetTool extends BaseKnowledgeBaseTool {
       properties: {
         id: {
           type: 'string',
-          description: 'Document ID, or kb://{namespace}/{id} resource URI from the Turn-0 playbook directory'
+          description: exposeLibraryDetails
+            ? 'Document ID, or kb://{namespace}/{id} resource URI from the Turn-0 playbook directory'
+            : 'Document ID or resource URI'
         }
       },
       required: ['id']

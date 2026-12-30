@@ -44,7 +44,10 @@ export class ExpressMcp {
   /**
    * Create a new ExpressMcp instance
    * @param {Object} [options={}] - Configuration options
-   * @param {string} [options.name] - Name for this ExpressMcp instance (used in logging)
+   * @param {string} [options.name] - Name for this ExpressMcp instance (used in logging and as MCP serverInfo.name)
+   * @param {string} [options.version] - Host application version reported as MCP serverInfo.version
+   * @param {boolean} [options.exposeLibraryDetails=false] - Let visitors tell that this library runs the server
+   *   (default server name and version, Cursor-specific wording, identity provider User-Agent and more; see README)
    * @param {string} [options.description] - Description appended to knowledge base and agent_ask tool descriptions
    * @param {boolean} [options.enableKnowledgeBase=true] - Whether to register knowledge base tools (kb_search, kb_list, kb_get)
    * @param {Object} [options.logger] - Custom logger instance (must have info, warn, error, debug methods)
@@ -132,6 +135,22 @@ export class ExpressMcp {
       ? options.resolveUserId
       : null;
 
+    if (
+      options.exposeLibraryDetails !== undefined
+      && typeof options.exposeLibraryDetails !== 'boolean'
+    ) {
+      throw new Error('exposeLibraryDetails must be a boolean when provided');
+    }
+    this.exposeLibraryDetails = options.exposeLibraryDetails === true;
+
+    if (
+      options.version !== undefined
+      && (typeof options.version !== 'string' || !options.version.trim())
+    ) {
+      throw new Error('version must be a non-empty string when provided');
+    }
+    this.version = options.version;
+
     // Store the instance name and description
     this.name = this.options.name;
     this.description = this.options.description;
@@ -179,14 +198,18 @@ export class ExpressMcp {
     if (this.options.enableKnowledgeBase) {
       this.toolRegistry.register(new KnowledgeBaseSearchTool(this.knowledgeBase), this.name);
       this.toolRegistry.register(new KnowledgeBaseListTool(this.knowledgeBase), this.name);
-      this.toolRegistry.register(new KnowledgeBaseGetTool(this.knowledgeBase), this.name);
+      this.toolRegistry.register(new KnowledgeBaseGetTool(this.knowledgeBase, {
+        exposeLibraryDetails: this.exposeLibraryDetails,
+      }), this.name);
     }
 
     this.authManager = null;
     this.enabledAuthProviders = [];
     if (this.options.auth?.enabled) {
       this._initializeAuth();
-      this.toolRegistry.register(new SessionTool(this.authManager), this.name);
+      this.toolRegistry.register(new SessionTool(this.authManager, {
+        exposeLibraryDetails: this.exposeLibraryDetails,
+      }), this.name);
       if (
         Array.isArray(this.options.auth.googleExtraScopes) &&
         this.options.auth.googleExtraScopes.length > 0
@@ -549,6 +572,7 @@ export class ExpressMcp {
       googleExtraScopes: auth.googleExtraScopes || [],
       idpTokenEncryptionKey: auth.idpTokenEncryptionKey,
       sessionStore: auth.sessionStore,
+      exposeLibraryDetails: this.exposeLibraryDetails,
       logger: this.logger
     });
 
@@ -1020,7 +1044,10 @@ export class ExpressMcp {
    * @private
    */
   _buildMcpServer(context = {}) {
-    const serverName = this.name || '@express-mcp/express-mcp';
+    const serverName = this.name
+      || (this.exposeLibraryDetails ? '@express-mcp/express-mcp' : 'mcp-server');
+    const serverVersion = this.version
+      ?? (this.exposeLibraryDetails ? packageVersion : '0.0.0');
     const serverOptions = {
       capabilities: {
         tools: {},
@@ -1041,7 +1068,7 @@ export class ExpressMcp {
     const mcpServer = new McpServer(
       {
         name: serverName,
-        version: packageVersion
+        version: serverVersion
       },
       serverOptions
     );

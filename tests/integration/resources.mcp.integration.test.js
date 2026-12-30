@@ -1,5 +1,4 @@
 import { strict as assert } from 'assert';
-import { readFileSync } from 'fs';
 import express from 'express';
 import request from 'supertest';
 import { ExpressMcp } from '../../src/classes/expressMcp.js';
@@ -12,10 +11,6 @@ import {
   MCP_SESSION_ID_HEADER,
   createInitializeRequest,
 } from '../config.js';
-
-const packageVersion = JSON.parse(
-  readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
-).version;
 
 async function createResourcesApp (options = {}) {
   const expressMcp = new ExpressMcp(getTestExpressMcpOptions(options));
@@ -74,8 +69,8 @@ describe('MCP resources integration', () => {
           resources: {},
         },
         serverInfo: {
-          name: '@express-mcp/express-mcp',
-          version: packageVersion,
+          name: 'mcp-server',
+          version: '0.0.0',
         },
       },
       id: 1,

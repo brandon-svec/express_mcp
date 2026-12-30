@@ -65,7 +65,7 @@ app.listen(3000);
 Base Google login still requests only `openid email profile`. Extra scopes (Contacts, Calendar, and other allowlisted scopes) are **not** added to every sign-in. Hosts that need them:
 
 1. Set `googleExtraScopes` (allowlist) and `idpTokenEncryptionKey`.
-2. Call `expressMcp.createGoogleGrantUrl({ scopes, sub, context })` or `POST …/auth/google-grant-url` when the user needs an extra scope (for example Contacts).
+2. Call `expressMcp.createGoogleGrantUrl({ scopes, sub, context })` or `POST …/auth/google-grant-url` when the user needs an extra scope (for example Contacts). The route is mounted when `googleExtraScopes` is set (or when the `ExpressMcp` option `exposeLibraryDetails` is `true`).
 3. After the user consents, call `expressMcp.getGoogleAccessToken(sub, { requiredScopes })`. The success page says **Google connected** (not scope-specific).
 
 If no grant exists, `getGoogleAccessToken` throws `GoogleScopeGrantRequiredError` with `reason: 'no_grant'` (or `missing_scopes` / `refresh_failed`). Do not invent data from that Google API when that error occurs.
