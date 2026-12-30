@@ -301,7 +301,7 @@ Spark connects through [Google Account Linking](https://developers.google.com/id
 1. Enable auth with a Google IdP client. Register **only** `{baseUrl}/mcp/auth/callback` on that Google Cloud OAuth client (the server’s IdP callback).
 2. Point Spark Connected Apps at your MCP HTTPS URL. Spark DCR registers `oauth-redirect` / `oauth-redirect-sandbox` / `oauth-redirect-test` `.googleusercontent.com` redirect hosts — those are trusted by default (no `trustedRedirectHosts` or `allowAnyHttpsRedirect` required for Spark).
 3. After the user signs in, Google’s servers call your `POST /mcp/token`. The library returns `refresh_token` and echoes the wire-encoded `state` unchanged (required for Account Linking). Each renewal returns the same `refresh_token` and restarts its 90 days.
-4. Use `RedisStandaloneSessionStore` in production, so that Google’s client registration and users’ connections survive restarts.
+4. Use `RedisStandaloneSessionStore` in production, so that Google’s client registration and users’ connections survive restarts. A registration nobody has signed in with expires after 7 days; one in use lasts 90 days from the last sign-in or renewal.
 
 Do not add `oauth-redirect*.googleusercontent.com` URLs to the Google Cloud OAuth client’s authorized redirect list. See **[docs/AUTH.md](docs/AUTH.md)** for `trustedRedirectHosts` and `allowAnyHttpsRedirect` when integrating other agents.
 

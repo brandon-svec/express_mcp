@@ -4,7 +4,8 @@ import request from 'supertest';
 import {
   DEFAULT_OAUTH_CLIENT_TTL_SECONDS,
   DEFAULT_REFRESH_TOKEN_TTL_SECONDS,
-  OAUTH_CLIENT_LIMITS
+  OAUTH_CLIENT_LIMITS,
+  UNUSED_OAUTH_CLIENT_TTL_SECONDS
 } from '../../src/mcpOAuth.js';
 import { InMemoryStandaloneSessionStore } from '../../src/stores/inMemoryStandaloneSessionStore.js';
 import { RedisStandaloneSessionStore } from '../../src/stores/redisStandaloneSessionStore.js';
@@ -14,6 +15,7 @@ import {
   createPkcePair,
   createTestAuthManager,
   FakeRedis,
+  mockExchangeCodeForUser,
   registerOAuthTestClient,
   TEST_GITHUB_USER
 } from '../authTestUtils.js';
@@ -51,9 +53,9 @@ const stores = [
 ];
 
 /**
- * Sign a client in and return helpers bound to that connection.
+ * Register a client and exchange an authorization code for it.
  */
-async function connect(options = {}) {
+async function exchangeCode(options = {}) {
   const authManager = createTestAuthManager(options);
   const app = await serve(authManager);
   const client = await registerOAuthTestClient(authManager, REDIRECT_URI);
@@ -72,6 +74,14 @@ async function connect(options = {}) {
     client_id: client.client_id,
     code_verifier: codeVerifier
   });
+  return { app, authManager, client, first };
+}
+
+/**
+ * Sign a client in and return helpers bound to that connection.
+ */
+async function connect(options = {}) {
+  const { app, authManager, client, first } = await exchangeCode(options);
   assert.strictEqual(first.status, 200);
 
   return {
@@ -147,10 +157,10 @@ for (const { name, createStore } of stores) {
     // A reset can land before or after any store call that a renewal makes.
     for (const method of [
       'findRefreshToken',
+      'extendOAuthClient',
       'linkRefreshToken',
       'activate',
-      'extendRefreshToken',
-      'extendOAuthClient'
+      'extendRefreshToken'
     ]) {
       for (const when of ['before', 'after']) {
         it(`leaves no working connection when a reset lands ${when} ${method}`, async () => {
@@ -226,16 +236,41 @@ describe('OAuth lifetimes in Redis', () => {
     assert.strictEqual(await redis.ttl(clientKey), DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
   });
 
-  it('restarts the client registration at sign-in, and stores no key without a ttl', async () => {
+  it('keeps a new registration for 7 days until a sign-in completes, then for 90', async () => {
     const redis = new FakeRedis();
-    const { app, client } = await connect({ sessionStore: new RedisStandaloneSessionStore(redis) });
+    const authManager = createTestAuthManager({ sessionStore: new RedisStandaloneSessionStore(redis) });
+    mockExchangeCodeForUser(authManager);
+    const app = await serve(authManager);
+    const registered = await request(app)
+      .post('/mcp/register')
+      .send({ client_name: 'App', redirect_uris: [REDIRECT_URI] });
+    const clientId = registered.body.client_id;
+    const clientTtl = () => redis.ttl(`mcp:oauth-client:${clientId}`);
+    assert.strictEqual(UNUSED_OAUTH_CLIENT_TTL_SECONDS, 7 * 24 * 60 * 60);
+    assert.strictEqual(await clientTtl(), UNUSED_OAUTH_CLIENT_TTL_SECONDS);
+
     redis.now += 1000;
-    const res = await request(app).get('/mcp/authorize').query(authorizeQuery(client.client_id));
-    assert.strictEqual(res.status, 302);
-    assert.strictEqual(
-      await redis.ttl(`mcp:oauth-client:${client.client_id}`),
-      DEFAULT_OAUTH_CLIENT_TTL_SECONDS
-    );
+    const { codeVerifier, codeChallenge } = createPkcePair();
+    const authorize = await request(app)
+      .get('/mcp/authorize')
+      .query({ ...authorizeQuery(clientId), code_challenge: codeChallenge });
+    assert.strictEqual(authorize.status, 302);
+    assert.strictEqual(await clientTtl(), UNUSED_OAUTH_CLIENT_TTL_SECONDS - 1000);
+
+    const idpState = new URL(authorize.headers.location).searchParams.get('state');
+    const callback = await request(app).get('/mcp/auth/callback').query({ state: idpState, code: 'idp-code' });
+    const code = callback.text.match(/code=([A-Za-z0-9_-]+)/)[1];
+    assert.strictEqual(await clientTtl(), UNUSED_OAUTH_CLIENT_TTL_SECONDS - 1000);
+
+    const exchange = await request(app).post('/mcp/token').type('form').send({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: REDIRECT_URI,
+      client_id: clientId,
+      code_verifier: codeVerifier
+    });
+    assert.strictEqual(exchange.status, 200);
+    assert.strictEqual(await clientTtl(), DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
     for (const key of redis.entries.keys()) {
       assert.isAbove(await redis.ttl(key), 0, key);
     }
@@ -295,10 +330,6 @@ describe('Session store failures', () => {
       method: 'findOAuthClient',
       send: ({ app, client }) => request(app).get('/mcp/authorize').query(authorizeQuery(client.client_id))
     },
-    {
-      method: 'extendOAuthClient',
-      send: ({ app, client }) => request(app).get('/mcp/authorize').query(authorizeQuery(client.client_id))
-    },
     { method: 'findRefreshToken', send: ({ renew }) => renew() }
   ];
   for (const { method, send } of failures) {
@@ -313,6 +344,48 @@ describe('Session store failures', () => {
     });
   }
 
+  it('issues nothing when extending the registration fails, so the same refresh token can retry', async () => {
+    const { authManager, tokens, renew } = await connect();
+    const store = authManager.sessionStore;
+    const original = store.extendOAuthClient.bind(store);
+    let activations = 0;
+    const activate = store.activate.bind(store);
+    store.activate = async (...args) => {
+      activations += 1;
+      return activate(...args);
+    };
+    store.extendOAuthClient = async () => {
+      throw new Error('store down');
+    };
+    const failed = await renew();
+    assert.strictEqual(failed.status, 500);
+    assert.strictEqual(failed.body.error, 'server_error');
+    assert.strictEqual(activations, 0);
+
+    store.extendOAuthClient = original;
+    const retried = await renew();
+    assert.strictEqual(retried.status, 200);
+    assert.strictEqual(retried.body.refresh_token, tokens.refresh_token);
+  });
+
+  it('answers a code exchange with an error and no tokens when extending the registration fails', async () => {
+    const sessionStore = new InMemoryStandaloneSessionStore();
+    const issued = [];
+    for (const method of ['activate', 'linkRefreshToken', 'storeRefreshToken']) {
+      sessionStore[method] = async () => {
+        issued.push(method);
+      };
+    }
+    sessionStore.extendOAuthClient = async () => {
+      throw new Error('store down');
+    };
+    const { first } = await exchangeCode({ sessionStore });
+    assert.strictEqual(first.status, 500);
+    assert.strictEqual(first.body.error, 'server_error');
+    assert.notProperty(first.body, 'access_token');
+    assert.deepEqual(issued, []);
+  });
+
   it('names the method a custom store is missing', async () => {
     const connection = await connect();
     connection.authManager.sessionStore.storeOAuthClient = undefined;
@@ -325,7 +398,7 @@ describe('Session store failures', () => {
 describe('Client registration limits', () => {
   afterEach(closeServers);
 
-  const { clientNameLength, redirectUris, redirectUriLength, typeEntries } = OAUTH_CLIENT_LIMITS;
+  const { clientNameLength, redirectUris, redirectUriLength, recordBytes } = OAUTH_CLIENT_LIMITS;
   const uriOfLength = (length) => 'cursor://'.padEnd(length, 'a');
   const uris = (count) => Array.from({ length: count }, (_, i) => `cursor://cb/${i}`);
   const cases = [
@@ -337,11 +410,11 @@ describe('Client registration limits', () => {
       over: { redirect_uris: [uriOfLength(redirectUriLength + 1)] },
       error: 'invalid_redirect_uri'
     },
-    { name: 'grant_types', atLimit: { grant_types: Array(typeEntries).fill('x') }, over: { grant_types: Array(typeEntries + 1).fill('x') } },
-    { name: 'response_types', atLimit: { response_types: ['code'] }, over: { response_types: { nested: 'object' } } }
+    { name: 'grant_types', title: 'refuses grant_types that are not strings', atLimit: { grant_types: ['authorization_code'] }, over: { grant_types: [{ nested: 'object' }] } },
+    { name: 'response_types', title: 'refuses response_types that are not an array', atLimit: { response_types: ['code'] }, over: { response_types: { nested: 'object' } } }
   ];
-  for (const { name, atLimit, over, error = 'invalid_client_metadata' } of cases) {
-    it(`caps ${name}`, async () => {
+  for (const { name, title = `caps ${name}`, atLimit, over, error = 'invalid_client_metadata' } of cases) {
+    it(title, async () => {
       const app = await serve(createTestAuthManager());
       const base = { client_name: 'App', redirect_uris: [REDIRECT_URI] };
       const ok = await request(app).post('/mcp/register').send({ ...base, ...atLimit });
@@ -349,6 +422,41 @@ describe('Client registration limits', () => {
       const refused = await request(app).post('/mcp/register').send({ ...base, ...over });
       assert.strictEqual(refused.status, 400);
       assert.strictEqual(refused.body.error, error);
+    });
+  }
+
+  for (const { text, char } of [
+    { text: 'single-byte', char: 'a' },
+    { text: 'multi-byte', char: '\u20ac' }
+  ]) {
+    it(`caps the stored record at ${recordBytes} bytes of ${text} text`, async () => {
+      const redis = new FakeRedis();
+      const app = await serve(createTestAuthManager({ sessionStore: new RedisStandaloneSessionStore(redis) }));
+      const charBytes = Buffer.byteLength(char);
+      const build = (filler) => ({
+        client_name: char.repeat(100),
+        redirect_uris: [`cursor://cb/${'a'.repeat(filler % 1000)}`,
+          ...Array.from({ length: Math.floor(filler / 1000) }, () => `cursor://cb/${'a'.repeat(1000)}`)]
+      });
+      // Grow the request until the record is exactly at the limit, measured from what was stored.
+      const probe = await request(app).post('/mcp/register').send(build(1));
+      const probeBytes = Buffer.byteLength(await redis.get(`mcp:oauth-client:${probe.body.client_id}`));
+      assert.isAtLeast(probeBytes, 100 * charBytes);
+      const perExtraUri = Buffer.byteLength(',"cursor://cb/"');
+      const room = recordBytes - probeBytes + 1;
+      const filler = room - Math.floor(room / 1000) * perExtraUri;
+      assert.strictEqual(Math.floor(filler / 1000), Math.floor(room / 1000));
+
+      const atLimit = await request(app).post('/mcp/register').send(build(filler));
+      assert.strictEqual(atLimit.status, 201);
+      const stored = await redis.get(`mcp:oauth-client:${atLimit.body.client_id}`);
+      assert.strictEqual(Buffer.byteLength(stored), recordBytes);
+
+      const keysBefore = redis.entries.size;
+      const over = await request(app).post('/mcp/register').send(build(filler + 1));
+      assert.strictEqual(over.status, 400);
+      assert.strictEqual(over.body.error, 'invalid_client_metadata');
+      assert.strictEqual(redis.entries.size, keysBefore);
     });
   }
 });
