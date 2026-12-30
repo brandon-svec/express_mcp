@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 
-const DEFAULT_MAX_STORE_ENTRIES = 10_000;
+export const DEFAULT_MAX_STORE_ENTRIES = 10_000;
 
 /**
  * Hosts whose https redirect URIs are accepted by default during DCR.
@@ -105,7 +105,7 @@ export function isRedirectUriAllowedByPolicy(uri, options = {}) {
  * @param {Map<string, unknown>} map
  * @param {number} maxEntries
  */
-function enforceMaxEntries(map, maxEntries) {
+export function enforceMaxEntries(map, maxEntries) {
   while (map.size >= maxEntries) {
     const oldest = map.keys().next().value;
     map.delete(oldest);
@@ -195,59 +195,83 @@ export function buildAuthorizationRedirectUrl(redirectUri, code, rawState) {
 /** Default refresh token lifetime (90 days) for Google Account Linking. */
 export const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 
+/** How long an unused client registration is kept (90 days); each sign-in or renewal restarts it. */
+export const DEFAULT_OAUTH_CLIENT_TTL_SECONDS = 90 * 24 * 60 * 60;
+
+/** Registration is open to anyone, so what one request can store is bounded. */
+export const OAUTH_CLIENT_LIMITS = Object.freeze({
+  clientNameLength: 200,
+  redirectUris: 20,
+  redirectUriLength: 1024,
+  typeEntries: 10,
+  typeEntryLength: 100
+});
+
 /**
- * In-memory OAuth client registry for Dynamic Client Registration.
+ * @param {unknown} value
+ * @returns {boolean}
  */
-export class OAuthClientRegistry {
-  /**
-   * @param {{ maxEntries?: number }} [options]
-   */
-  constructor(options = {}) {
-    /** @type {Map<string, Object>} */
-    this.clients = new Map();
-    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_STORE_ENTRIES;
-  }
+function isBoundedTypeList(value) {
+  return (
+    Array.isArray(value) &&
+    value.length <= OAUTH_CLIENT_LIMITS.typeEntries &&
+    value.every(
+      (entry) => typeof entry === 'string' && entry.length <= OAUTH_CLIENT_LIMITS.typeEntryLength
+    )
+  );
+}
 
-  /**
-   * @param {Object} registration
-   * @returns {Object}
-   */
-  register(registration) {
-    enforceMaxEntries(this.clients, this.maxEntries);
-    const clientId = randomBytes(16).toString('hex');
-    const record = {
-      client_id: clientId,
-      client_id_issued_at: Math.floor(Date.now() / 1000),
-      client_name: registration.client_name,
-      redirect_uris: registration.redirect_uris,
-      grant_types: registration.grant_types,
-      response_types: registration.response_types,
-      token_endpoint_auth_method: 'none'
+/**
+ * Check the size of a client registration request.
+ * @param {{ clientName: string, redirectUris: unknown[], grantTypes?: unknown, responseTypes?: unknown }} registration
+ * @returns {{ error: string, error_description: string }|null} RFC 7591 error body, or null when within limits
+ */
+export function findRegistrationLimitError({ clientName, redirectUris, grantTypes, responseTypes }) {
+  const limits = OAUTH_CLIENT_LIMITS;
+  if (clientName.length > limits.clientNameLength) {
+    return {
+      error: 'invalid_client_metadata',
+      error_description: `client_name must be at most ${limits.clientNameLength} characters`
     };
-    this.clients.set(clientId, record);
-    return record;
   }
-
-  /**
-   * @param {string} clientId
-   * @returns {Object|null}
-   */
-  get(clientId) {
-    return this.clients.get(clientId) || null;
+  if (redirectUris.length > limits.redirectUris) {
+    return {
+      error: 'invalid_client_metadata',
+      error_description: `redirect_uris must have at most ${limits.redirectUris} entries`
+    };
   }
-
-  /**
-   * @param {string} clientId
-   * @param {string} redirectUri
-   * @returns {boolean}
-   */
-  isRedirectUriAllowed(clientId, redirectUri) {
-    const client = this.get(clientId);
-    if (!client) {
-      return false;
+  if (redirectUris.some((uri) => typeof uri === 'string' && uri.length > limits.redirectUriLength)) {
+    return {
+      error: 'invalid_redirect_uri',
+      error_description: `Each redirect_uri must be at most ${limits.redirectUriLength} characters`
+    };
+  }
+  for (const [name, value] of [['grant_types', grantTypes], ['response_types', responseTypes]]) {
+    if (value && !isBoundedTypeList(value)) {
+      return {
+        error: 'invalid_client_metadata',
+        error_description: `${name} must be an array of at most ${limits.typeEntries} short strings`
+      };
     }
-    return client.redirect_uris.includes(redirectUri);
   }
+  return null;
+}
+
+/**
+ * Build the record for a newly registered OAuth client, with a fresh client_id.
+ * @param {{ client_name: string, redirect_uris: string[], grant_types: string[], response_types: string[] }} registration
+ * @returns {Object}
+ */
+export function createOAuthClientRecord(registration) {
+  return {
+    client_id: randomBytes(16).toString('hex'),
+    client_id_issued_at: Math.floor(Date.now() / 1000),
+    client_name: registration.client_name,
+    redirect_uris: registration.redirect_uris,
+    grant_types: registration.grant_types,
+    response_types: registration.response_types,
+    token_endpoint_auth_method: 'none'
+  };
 }
 
 /**

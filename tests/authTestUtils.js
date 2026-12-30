@@ -7,6 +7,7 @@ import jwt from 'jsonwebtoken';
 import express, { Router } from 'express';
 import { AuthManager } from '../src/classes/authManager.js';
 import { ExpressMcp } from '../src/index.js';
+import { createOAuthClientRecord } from '../src/mcpOAuth.js';
 import { InMemoryStandaloneSessionStore } from '../src/stores/inMemoryStandaloneSessionStore.js';
 import { getTestExpressMcpOptions } from './config.js';
 
@@ -137,15 +138,80 @@ export function createPkcePair() {
 /**
  * @param {AuthManager} authManager
  * @param {string} [redirectUri]
- * @returns {Object}
+ * @returns {Promise<Object>}
  */
-export function registerOAuthTestClient(authManager, redirectUri = 'cursor://callback') {
-  return authManager.oauthClients.register({
+export async function registerOAuthTestClient(authManager, redirectUri = 'cursor://callback') {
+  const client = createOAuthClientRecord({
     client_name: 'Cursor',
     redirect_uris: [redirectUri],
     grant_types: ['authorization_code'],
     response_types: ['code']
   });
+  await authManager.sessionStore.storeOAuthClient(client, 3600);
+  return client;
+}
+
+/**
+ * Redis stand-in with a clock the test controls. Has only the single-key commands that a
+ * key-prefixing host wrapper offers, so any other command fails the test.
+ */
+export class FakeRedis {
+  constructor() {
+    this.now = 0;
+    /** @type {Map<string, { value: string, expiresAt: number }>} */
+    this.entries = new Map();
+  }
+
+  _live(key) {
+    const entry = this.entries.get(key);
+    if (entry && entry.expiresAt <= this.now) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  async set(key, value, flag, ttl) {
+    this.entries.set(key, { value, expiresAt: flag === 'EX' ? this.now + ttl : Infinity });
+    return 'OK';
+  }
+
+  async get(key) {
+    return this._live(key)?.value ?? null;
+  }
+
+  async getdel(key) {
+    const value = await this.get(key);
+    this.entries.delete(key);
+    return value;
+  }
+
+  async exists(key) {
+    return this._live(key) ? 1 : 0;
+  }
+
+  async del(key) {
+    const existed = Boolean(this._live(key));
+    this.entries.delete(key);
+    return existed ? 1 : 0;
+  }
+
+  async expire(key, ttl) {
+    const entry = this._live(key);
+    if (!entry) {
+      return 0;
+    }
+    entry.expiresAt = this.now + ttl;
+    return 1;
+  }
+
+  async ttl(key) {
+    const entry = this._live(key);
+    if (!entry) {
+      return -2;
+    }
+    return entry.expiresAt === Infinity ? -1 : entry.expiresAt - this.now;
+  }
 }
 
 /**

@@ -1,5 +1,7 @@
 import { assertValidSessionId, contextAliasKey } from './sessionContext.js';
 import { normalizeMcpTransportRecord } from './mcpTransportSession.js';
+import { assertNonEmptyString, assertOAuthClientRecord, assertPositiveTtl } from './oauthRecords.js';
+import { DEFAULT_MAX_STORE_ENTRIES, enforceMaxEntries } from '../mcpOAuth.js';
 
 /**
  * @param {unknown} details
@@ -38,6 +40,33 @@ function pendingPublicView(entry) {
   };
 }
 
+/**
+ * @param {number} ttlSeconds
+ * @returns {number} epoch seconds
+ */
+function expiresAtFromTtl(ttlSeconds) {
+  return Math.floor(Date.now() / 1000) + ttlSeconds;
+}
+
+/**
+ * Read an entry, dropping it when it has expired.
+ * @template {{ expiresAt: number }} T
+ * @param {Map<string, T>} map
+ * @param {string} key
+ * @returns {T|null}
+ */
+function getLiveEntry(map, key) {
+  const entry = map.get(key);
+  if (!entry) {
+    return null;
+  }
+  if (entry.expiresAt <= Math.floor(Date.now() / 1000)) {
+    map.delete(key);
+    return null;
+  }
+  return entry;
+}
+
 export class InMemoryStandaloneSessionStore {
   constructor() {
     /** @type {Map<string, { context: Record<string, string>, provider: string, purpose: string, scopes: string[], sub: string|null, expiresAt: number }>} */
@@ -48,6 +77,10 @@ export class InMemoryStandaloneSessionStore {
     this._contextAlias = new Map();
     /** @type {Map<string, { user: Object, clientId: string, expiresAt: number }>} */
     this._refreshTokens = new Map();
+    /** @type {Map<string, { refreshToken: string, expiresAt: number }>} */
+    this._refreshLinks = new Map();
+    /** @type {Map<string, { client: Object, expiresAt: number }>} */
+    this._oauthClients = new Map();
     /** @type {Map<string, { sealedRefreshToken: string, scopes: string[], updatedAt: string }>} */
     this._idpGrants = new Map();
     /** @type {Map<string, { record: Object, expiresAt: number }>} */
@@ -388,6 +421,100 @@ export class InMemoryStandaloneSessionStore {
       throw new Error('refreshToken is required');
     }
     return this._refreshTokens.delete(refreshToken);
+  }
+
+  /**
+   * Restart a refresh token's lifetime. Never recreates a token that is already gone.
+   * @param {string} refreshToken
+   * @param {number} ttlSeconds
+   * @returns {Promise<boolean>} false when the token no longer exists
+   */
+  async extendRefreshToken(refreshToken, ttlSeconds) {
+    assertNonEmptyString(refreshToken, 'refreshToken');
+    assertPositiveTtl(ttlSeconds);
+    const entry = getLiveEntry(this._refreshTokens, refreshToken);
+    if (!entry) {
+      return false;
+    }
+    entry.expiresAt = expiresAtFromTtl(ttlSeconds);
+    return true;
+  }
+
+  /**
+   * Record which refresh token an access session belongs to.
+   * @param {string} jti
+   * @param {string} refreshToken
+   * @param {number} ttlSeconds - Lifetime of the access token
+   * @returns {Promise<void>}
+   */
+  async linkRefreshToken(jti, refreshToken, ttlSeconds) {
+    assertValidSessionId(jti);
+    assertNonEmptyString(refreshToken, 'refreshToken');
+    assertPositiveTtl(ttlSeconds);
+    this._refreshLinks.set(jti, { refreshToken, expiresAt: expiresAtFromTtl(ttlSeconds) });
+  }
+
+  /**
+   * @param {string} jti
+   * @returns {Promise<string|null>} The linked refresh token
+   */
+  async findLinkedRefreshToken(jti) {
+    assertValidSessionId(jti);
+    return getLiveEntry(this._refreshLinks, jti)?.refreshToken ?? null;
+  }
+
+  /**
+   * @param {string} jti
+   * @returns {Promise<boolean>}
+   */
+  async unlinkRefreshToken(jti) {
+    assertValidSessionId(jti);
+    return this._refreshLinks.delete(jti);
+  }
+
+  /**
+   * Persist a dynamically registered OAuth client.
+   * @param {Object} client - Registration record; keyed by client.client_id
+   * @param {number} ttlSeconds
+   * @returns {Promise<void>}
+   */
+  async storeOAuthClient(client, ttlSeconds) {
+    assertOAuthClientRecord(client);
+    assertPositiveTtl(ttlSeconds);
+    enforceMaxEntries(this._oauthClients, DEFAULT_MAX_STORE_ENTRIES);
+    this._oauthClients.set(client.client_id, {
+      client: structuredClone(client),
+      expiresAt: expiresAtFromTtl(ttlSeconds)
+    });
+  }
+
+  /**
+   * @param {string} clientId
+   * @returns {Promise<Object|null>}
+   */
+  async findOAuthClient(clientId) {
+    assertNonEmptyString(clientId, 'clientId');
+    const entry = getLiveEntry(this._oauthClients, clientId);
+    return entry ? structuredClone(entry.client) : null;
+  }
+
+  /**
+   * Restart a client registration's lifetime. Never recreates one that is already gone.
+   * @param {string} clientId
+   * @param {number} ttlSeconds
+   * @returns {Promise<boolean>} false when the registration no longer exists
+   */
+  async extendOAuthClient(clientId, ttlSeconds) {
+    assertNonEmptyString(clientId, 'clientId');
+    assertPositiveTtl(ttlSeconds);
+    const entry = getLiveEntry(this._oauthClients, clientId);
+    if (!entry) {
+      return false;
+    }
+    // Re-insert so the size cap evicts the least recently used registration first.
+    this._oauthClients.delete(clientId);
+    this._oauthClients.set(clientId, { ...entry, expiresAt: expiresAtFromTtl(ttlSeconds) });
+    return true;
   }
 
   /**

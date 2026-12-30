@@ -1,5 +1,6 @@
 import { assertValidSessionId, contextAliasKey } from './sessionContext.js';
 import { mcpTransportKey, normalizeMcpTransportRecord } from './mcpTransportSession.js';
+import { assertNonEmptyString, assertOAuthClientRecord, assertPositiveTtl } from './oauthRecords.js';
 
 /**
  * @param {string} sessionId
@@ -23,6 +24,22 @@ function activeKey(sessionId) {
  */
 function refreshKey(refreshToken) {
   return `mcp:refresh:${refreshToken}`;
+}
+
+/**
+ * @param {string} jti
+ * @returns {string}
+ */
+function refreshLinkKey(jti) {
+  return `mcp:refresh-by-jti:${jti}`;
+}
+
+/**
+ * @param {string} clientId
+ * @returns {string}
+ */
+function oauthClientKey(clientId) {
+  return `mcp:oauth-client:${clientId}`;
 }
 
 /**
@@ -89,6 +106,9 @@ function parsePendingPayload(raw, sessionId) {
 
 /**
  * Redis-backed standalone OAuth session store.
+ *
+ * The client may be a host wrapper that adds a key prefix, so only these single-key commands are
+ * used: set, get, getdel, exists, del, expire, ttl.
  *
  * @param {import('ioredis').Redis} redis
  */
@@ -317,6 +337,89 @@ export class RedisStandaloneSessionStore {
     }
     const deleted = await this._redis.del(refreshKey(refreshToken));
     return deleted > 0;
+  }
+
+  /**
+   * Restart a refresh token's lifetime. Never recreates a token that is already gone.
+   * @param {string} refreshToken
+   * @param {number} ttlSeconds
+   * @returns {Promise<boolean>} false when the token no longer exists
+   */
+  async extendRefreshToken(refreshToken, ttlSeconds) {
+    assertNonEmptyString(refreshToken, 'refreshToken');
+    assertPositiveTtl(ttlSeconds);
+    return (await this._redis.expire(refreshKey(refreshToken), ttlSeconds)) === 1;
+  }
+
+  /**
+   * Record which refresh token an access session belongs to.
+   * @param {string} jti
+   * @param {string} refreshToken
+   * @param {number} ttlSeconds - Lifetime of the access token
+   * @returns {Promise<void>}
+   */
+  async linkRefreshToken(jti, refreshToken, ttlSeconds) {
+    assertValidSessionId(jti);
+    assertNonEmptyString(refreshToken, 'refreshToken');
+    assertPositiveTtl(ttlSeconds);
+    await this._redis.set(refreshLinkKey(jti), refreshToken, 'EX', ttlSeconds);
+  }
+
+  /**
+   * @param {string} jti
+   * @returns {Promise<string|null>} The linked refresh token
+   */
+  async findLinkedRefreshToken(jti) {
+    assertValidSessionId(jti);
+    return this._redis.get(refreshLinkKey(jti));
+  }
+
+  /**
+   * @param {string} jti
+   * @returns {Promise<boolean>}
+   */
+  async unlinkRefreshToken(jti) {
+    assertValidSessionId(jti);
+    return (await this._redis.del(refreshLinkKey(jti))) > 0;
+  }
+
+  /**
+   * Persist a dynamically registered OAuth client.
+   * @param {Object} client - Registration record; keyed by client.client_id
+   * @param {number} ttlSeconds
+   * @returns {Promise<void>}
+   */
+  async storeOAuthClient(client, ttlSeconds) {
+    assertOAuthClientRecord(client);
+    assertPositiveTtl(ttlSeconds);
+    await this._redis.set(oauthClientKey(client.client_id), JSON.stringify(client), 'EX', ttlSeconds);
+  }
+
+  /**
+   * @param {string} clientId
+   * @returns {Promise<Object|null>}
+   */
+  async findOAuthClient(clientId) {
+    assertNonEmptyString(clientId, 'clientId');
+    const raw = await this._redis.get(oauthClientKey(clientId));
+    if (raw === null) {
+      return null;
+    }
+    const client = JSON.parse(raw);
+    assertOAuthClientRecord(client);
+    return client;
+  }
+
+  /**
+   * Restart a client registration's lifetime. Never recreates one that is already gone.
+   * @param {string} clientId
+   * @param {number} ttlSeconds
+   * @returns {Promise<boolean>} false when the registration no longer exists
+   */
+  async extendOAuthClient(clientId, ttlSeconds) {
+    assertNonEmptyString(clientId, 'clientId');
+    assertPositiveTtl(ttlSeconds);
+    return (await this._redis.expire(oauthClientKey(clientId), ttlSeconds)) === 1;
   }
 
   /**

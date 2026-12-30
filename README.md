@@ -10,7 +10,7 @@ Register tools against your existing business logic, optionally add OAuth SSO (G
 - **Your tools, your data** — Register custom tools that wrap existing APIs and services
 - **CommandTool macros** — Regex/keyword chat triggers for zero-token fast-path tools, prompt macros with tool constraints, and hybrid prefetch + LLM analysis
 - **Optional OAuth SSO** — GitHub/Google login, Bearer JWTs, PKCE, and Dynamic Client Registration for MCP clients
-- **Gemini Spark Connected Apps** — First-class Google Account Linking for Spark: default DCR allowlist for `oauth-redirect*.googleusercontent.com`, wire-encoded `state` echo, and `refresh_token` issuance
+- **Gemini Spark Connected Apps** — First-class Google Account Linking for Spark: default DCR allowlist for `oauth-redirect*.googleusercontent.com`, wire-encoded `state` echo, and a stable `refresh_token` that survives renewals
 - **Built-in knowledge base** — Full-text document search via FlexSearch (`kb_search`, `kb_list`, `kb_get`) plus MCP resources at `kb://{name|documents}/{id}`
 - **MCP resources** — Expose playbooks/SOPs via `resources/list` and `resources/read` (`BaseResource` / `registerResource`)
 - **Tool name prefixing** — Avoid collisions when multiple MCP services share a client
@@ -199,6 +199,15 @@ expressMcp.registerHook(new BlockDestructiveHook());
 
 Denied PreToolUse/PermissionRequest results return an MCP tool result with `isError: true` (JSON-RPC success) so the LLM can read the policy rejection. Unexpected hook errors fail open unless the hook was constructed with `{ failClosed: true }`.
 
+Built-in tools carry annotations too. `{name}_session` and `{name}_google_grant` have `destructiveHint: true`, so `PermissionRequest` hooks run for them, including for read-only actions such as `who_am_i`.
+
+| Tool | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+| --- | --- | --- | --- | --- |
+| `kb_search`, `kb_list`, `kb_get` | true | false | true | false |
+| `session` | false | true | false | false |
+| `google_grant` | false | true | false | true |
+| `agent_ask` | false | false | false | true |
+
 ## Authentication (OAuth SSO)
 
 Optional GitHub and/or Google login. Users receive a JWT; MCP clients send `Authorization: Bearer <token>` on each request.
@@ -291,7 +300,8 @@ Spark connects through [Google Account Linking](https://developers.google.com/id
 
 1. Enable auth with a Google IdP client. Register **only** `{baseUrl}/mcp/auth/callback` on that Google Cloud OAuth client (the server’s IdP callback).
 2. Point Spark Connected Apps at your MCP HTTPS URL. Spark DCR registers `oauth-redirect` / `oauth-redirect-sandbox` / `oauth-redirect-test` `.googleusercontent.com` redirect hosts — those are trusted by default (no `trustedRedirectHosts` or `allowAnyHttpsRedirect` required for Spark).
-3. After the user signs in, Google’s servers call your `POST /mcp/token`. The library returns `refresh_token` and echoes the wire-encoded `state` unchanged (required for Account Linking).
+3. After the user signs in, Google’s servers call your `POST /mcp/token`. The library returns `refresh_token` and echoes the wire-encoded `state` unchanged (required for Account Linking). Each renewal returns the same `refresh_token` and restarts its 90 days.
+4. Use `RedisStandaloneSessionStore` in production, so that Google’s client registration and users’ connections survive restarts.
 
 Do not add `oauth-redirect*.googleusercontent.com` URLs to the Google Cloud OAuth client’s authorized redirect list. See **[docs/AUTH.md](docs/AUTH.md)** for `trustedRedirectHosts` and `allowAnyHttpsRedirect` when integrating other agents.
 

@@ -49,7 +49,7 @@ app.listen(3000);
 | `onTokenIssued` | No | `async (user, jwt, context) => {}` after standalone OAuth (not MCP PKCE) |
 | `postLoginRedirectUrl` | No | Browser redirect after standalone OAuth. A string (e.g. `https://t.me/YourBot`) or a function `(user, context) => url` (sync or async) to choose the URL per sign-in; see [Per-sign-in redirect](#per-sign-in-redirect) |
 | `forbiddenPageUrl` | No | Browser redirect when standalone OAuth succeeds but the user is not authorized. When unset, the callback returns a bare 403 HTML page |
-| `sessionStore` | Yes | `InMemoryStandaloneSessionStore` or `RedisStandaloneSessionStore` — pending + active standalone sessions; PKCE Bearer tokens keyed by JWT `jti` |
+| `sessionStore` | Yes | `InMemoryStandaloneSessionStore` or `RedisStandaloneSessionStore` — pending + active standalone sessions; PKCE Bearer tokens keyed by JWT `jti`; refresh tokens; registered OAuth clients. A custom store must implement the [same methods](#custom-session-stores) |
 | `allowedRedirectUris` | No | Exact-match redirect URIs allowed for Dynamic Client Registration |
 | `trustedRedirectHosts` | No | Extra https hostnames merged with library defaults (`cursor.com`, `www.cursor.com`, `vscode.dev`, `insiders.vscode.dev`, `antigravity.google`, `oauth-redirect.googleusercontent.com`, `oauth-redirect-sandbox.googleusercontent.com`, `oauth-redirect-test.googleusercontent.com`) |
 | `allowAnyHttpsRedirect` | No | When `true`, accept **any** https redirect URI (disables the https host allowlist). Off by default — trades away anti-phishing protection for open DCR |
@@ -324,7 +324,7 @@ When auth is enabled, `{name}_session` is registered (e.g. `my-service_session`)
 | Action | Behavior |
 |--------|----------|
 | `who_am_i` | Returns identity and token `issuedAt` / `expiresAt` from `context.user` |
-| `reset_session` | Deactivates Redis/in-memory standalone session: by `context.hostContext` (Telegram) or by JWT `jti` (Cursor Bearer) |
+| `reset_session` | Deactivates Redis/in-memory standalone session: by `context.hostContext` (Telegram) or by JWT `jti` (Cursor Bearer). For a client that signed in through the OAuth flow this ends the whole connection: the refresh token is deleted and every access token issued from it stops working |
 
 On the HTTP MCP path, `context.user` comes from Bearer middleware. Host apps that call `Agent.processMessage` in-process must pass `{ user }` themselves (see below).
 
@@ -346,7 +346,22 @@ flowchart LR
 
 When `auth.enabled` is true, `ExpressMcp` sets `requireUser: true` on the internal `Agent`. `processMessage(historyKey, text, { user, hostContext })` throws immediately if `user` is missing—before any model or tool call. Pass `hostContext` (e.g. `{ telegram_chat_id, telegram_user_id }`) so `reset_session` can clear Telegram standalone sessions by context alias.
 
-**sessionStore is required** when auth is enabled. PKCE `POST /token` persists each Bearer JWT under `mcp:session:{jti}`; Bearer middleware rejects tokens with no active session row (logout = `deactivate(jti)`). Authorization-code responses also include a long-lived `refresh_token` (stored under `mcp:refresh:…`) for Google Account Linking / GAL clients; `grant_type=refresh_token` rotates the refresh token and issues a new access token. AS metadata advertises `grant_types_supported: ["authorization_code", "refresh_token"]`.
+**sessionStore is required** when auth is enabled. PKCE `POST /token` persists each Bearer JWT under `mcp:session:{jti}`; Bearer middleware rejects tokens with no active session row (logout = `deactivate(jti)`). Authorization-code responses also include a long-lived `refresh_token` (stored under `mcp:refresh:…`) for Google Account Linking / GAL clients; `grant_type=refresh_token` issues a new access token and returns the same refresh token (see [Refresh tokens](#refresh-tokens)). AS metadata advertises `grant_types_supported: ["authorization_code", "refresh_token"]`.
+
+### Refresh tokens
+
+- Renewing returns the **same** refresh token and restarts its 90 days. A connection unused for 90 days ends. If `jwtExpiresIn` is longer than 90 days, the refresh token lasts that long instead.
+- Every renewal checks `authorizeUser` / `allowedUsers`. A user who is no longer allowed gets `invalid_grant` and the refresh token is deleted. If the check throws, the token is kept and the error goes to your Express error handler.
+- `reset_session` and `expressMcp.revokeSession(jti)` delete the refresh token as well as the session. An access token is accepted only while its refresh token exists, so a reset also covers a renewal happening at the same moment. This costs two extra store reads per authenticated request.
+- Access tokens issued before upgrading from 0.24 or earlier are not linked to their refresh token, so resetting one still leaves the refresh token usable. The link exists from the next renewal on.
+
+### Registered clients
+
+`POST /register` saves the client in `sessionStore`, and `GET /authorize` reads it from there, so with Redis a registration survives restarts and is shared by all workers. It expires after 90 unused days; each sign-in or renewal restarts that period.
+
+Registration is open to anyone, so **rate limit `POST /register`** in your host app (`{resourcePath}/register`, and `/register` when root aliases are on). One request can store at most 20 redirect URIs of 1024 characters each and a 200-character `client_name`; larger requests get a 400.
+
+If the store fails during `/register` or `/authorize`, the error goes to your Express error handler. It is never reported as an unknown client.
 
 On `POST /register`, the library logs the full `redirect_uris` array and any `rejectedRedirectUris` (no client secrets). On MCP authorization-code redirects, it logs `stateUnchanged` and length diagnostics without logging the code, state, or Location.
 
@@ -390,6 +405,31 @@ const session = await expressMcp.getVerifiedSessionByContext({
 ```
 
 Use `InMemoryStandaloneSessionStore` for local dev or single-process tests. Use `RedisStandaloneSessionStore` for multi-worker deployments (`ioredis` is an optional peer dependency).
+
+`RedisStandaloneSessionStore` uses only `set`, `get`, `getdel`, `exists`, `del`, `expire` and `ttl`, one key per call, so you can pass a wrapper that adds a key prefix to those commands. OAuth connections use these keys:
+
+| Key | Holds | Expires |
+|-----|-------|---------|
+| `mcp:session:{jti}` | Access session | With the access token |
+| `mcp:refresh:{token}` | Refresh token | 90 days after the last renewal |
+| `mcp:refresh-by-jti:{jti}` | The refresh token an access session belongs to | With the access token |
+| `mcp:oauth-client:{client_id}` | Registered client | 90 days after the last sign-in or renewal |
+
+### Custom session stores
+
+A custom `sessionStore` must implement every method the built-in stores have. These were added after 0.24; without them, registration, sign-in and renewal through the OAuth flow fail with an error naming the missing method:
+
+| Method | Returns |
+|--------|---------|
+| `extendRefreshToken(refreshToken, ttlSeconds)` | `true`, or `false` when the token is gone. Must never recreate it |
+| `linkRefreshToken(jti, refreshToken, ttlSeconds)` | — |
+| `findLinkedRefreshToken(jti)` | The refresh token, or `null` |
+| `unlinkRefreshToken(jti)` | Whether a link was removed |
+| `storeOAuthClient(client, ttlSeconds)` | — (keyed by `client.client_id`) |
+| `findOAuthClient(clientId)` | The stored client, or `null` |
+| `extendOAuthClient(clientId, ttlSeconds)` | `true`, or `false` when the client is gone. Must never recreate it |
+
+Throw when the backend fails. Returning `null` or `false` means "not found".
 
 ### MCP Streamable HTTP transport sessions
 

@@ -5,7 +5,12 @@ import { BaseTool } from '../classes/baseTool.js';
  */
 class BaseKnowledgeBaseTool extends BaseTool {
   constructor(name, description, knowledgeBase) {
-    super(name, description);
+    super(name, description, undefined, {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    });
     this.knowledgeBase = knowledgeBase;
     this.baseDescription = description;
     

@@ -62,6 +62,12 @@ export class AgentTool extends BaseTool {
         required: ['prompt'],
         additionalProperties: false,
       },
+      {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
     );
     if (!agent) {
       throw new Error('agent is required');
