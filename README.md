@@ -248,6 +248,43 @@ postLoginRedirectUrl: (user, context) =>
 
 Env vars: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `JWT_SECRET`, `SESSION_SECRET`. Optional: `JWT_EXPIRES_IN`, `AUTH_ALLOWED_USERS`, `OAUTH_CALLBACK_URL`.
 
+### Public tools without sign-in
+
+With auth on, every request needs a token. `publicAccess` lets callers who have not signed in connect, see some tools and call a few of them:
+
+```javascript
+const expressMcp = new ExpressMcp({
+  auth: { enabled: true, /* ... */ },
+  publicAccess: {
+    tools: ['search'],               // callable without sign-in
+    listTools: ['search', 'my_orders'] // visible without sign-in; must include every entry of `tools`
+  }
+});
+expressMcp.registerTool(new SearchTool());
+expressMcp.registerTool(new MyOrdersTool());
+app.use(expressMcp.httpRouter()); // register the named tools first, or this throws
+```
+
+Calling `my_orders` without a token returns HTTP 401 with the sign-in challenge, so a client can start sign-in and repeat the call. **This library does not rate-limit anonymous calls; your app must.** See [docs/AUTH.md](docs/AUTH.md#public-tools-without-sign-in).
+
+### Shape the tool list per user
+
+`listTools({ user, tools })` runs on every `tools/list`. Return the definitions the caller should see: drop some, or edit a description. `user` is `null` when nobody is signed in.
+
+```javascript
+const expressMcp = new ExpressMcp({
+  auth: { enabled: true, /* ... */ },
+  listTools: async ({ user, tools }) => {
+    const plan = await planFor(user);
+    return tools.filter((tool) => plan.includes(tool.name));
+  }
+});
+```
+
+It works with or without `publicAccess`. `tools` is a copy, so edits never change the registered tools. If the function throws, or returns a tool it was not given, the client gets a JSON-RPC error without the details, which are logged.
+
+**This is not access control.** It changes what is listed, not what can be called: a caller who knows a dropped tool's name can still call it. Enforce permissions in the tool or in a `PreToolUse` hook.
+
 ### Gemini Spark Connected Apps
 
 Spark connects through [Google Account Linking](https://developers.google.com/identity/account-linking/oauth-linking), not by pasting your `GOOGLE_CLIENT_SECRET` into Spark’s UI.
@@ -419,6 +456,8 @@ const expressMcp = new ExpressMcp({
   },
   logger: customLoggerInstance, // Optional; overrides loggerOptions
   auth: { /* see docs/AUTH.md */ },
+  publicAccess: { tools: [], listTools: [] }, // Optional; tools for callers without a token (see above)
+  listTools: ({ user, tools }) => tools,      // Optional; shapes tools/list (see above)
   agent: { /* optional; see above */ },
   telemetry: { /* see docs/TELEMETRY.md */ }
 });

@@ -199,9 +199,63 @@ Mount once with `app.use(expressMcp.httpRouter())`:
 | `GET /mcp/auth/callback` | OAuth callback; issues JWT |
 | `GET /mcp/auth/me` | Current user (Bearer token) |
 | `POST /mcp/auth/login-url` | Returns `{ session_id, login_url }` for standalone login (always mounted when auth is enabled; see below) |
-| `POST /mcp` | MCP JSON-RPC (requires Bearer token) |
+| `POST /mcp` | MCP JSON-RPC (requires Bearer token, except what [`publicAccess`](#public-tools-without-sign-in) allows) |
 
 Tool handlers receive `context.user` (JWT payload: `sub`, `login`, `email`, `provider`, `jti`, `iat`, `exp`).
+
+## Public tools without sign-in
+
+`publicAccess` is a top-level `ExpressMcp` option (not part of `auth`). It lets callers without a token connect and use named tools:
+
+```javascript
+const expressMcp = new ExpressMcp({
+  auth: { enabled: true, /* ... */ },
+  publicAccess: {
+    tools: ['search'],
+    listTools: ['search', 'my_orders']
+  }
+});
+```
+
+| Field | Description |
+|-------|-------------|
+| `tools` | Tools anyone may call. May be empty |
+| `listTools` | Tools anyone may see in `tools/list`. Must include every entry of `tools` and name at least one tool. Add protected tools here so a client has something to call that starts sign-in |
+
+Both fields are required, and the option throws when it is invalid or when auth is off. Names may be original or prefixed (`kb_search` or `my-service_kb_search`), but spell a tool the same way in both lists. `router()` and `httpRouter()` throw if a named tool is not registered, so register tools first.
+
+| Request | Response |
+|---------|----------|
+| Any `Authorization` header | Same as without `publicAccess`. A bad or expired token is a 401, even for a public tool |
+| `Mcp-Session-Id` but no token | 401 |
+| `POST` without either: `initialize`, `ping`, `notifications/*`, `tools/list`, or `tools/call` for a tool in `tools` | Served. In a batch, every message must be allowed |
+| Any other `POST` without either, including unknown tools and malformed bodies | 401 with `WWW-Authenticate` and `resource_metadata` |
+| `GET` without either | 405, which clients read as "no stream" |
+| `DELETE` without either | 401 |
+
+Anonymous requests have no session: nothing is stored, no `Mcp-Session-Id` is returned, `SessionStart` hooks do not run and resources are not available. `PreToolUse` and the other tool hooks do run, with `user` set to `null` and `session_id` set to `'default'`. `resolveUserId` is not called, and `_meta.conversation_id` is ignored, so nothing is added to agent history. `agent_ask` still needs a signed-in user.
+
+With `publicAccess` set, a signed-in `POST` that has no session id and is not `initialize` is also served without a session, as that user. A client that connected anonymously repeats its call this way right after sign-in. A signed-in `initialize` still creates a normal session.
+
+The request body must be parsed before the MCP router sees it. `httpRouter()` does this; with `router()`, mount `express.json()` first, or every anonymous request gets a 401.
+
+### Rate-limit anonymous calls yourself
+
+This library does not limit anonymous callers. Before you turn `publicAccess` on:
+
+- Limit requests by IP address in Express middleware mounted before the MCP router. Hooks receive the request headers but not the connection's address.
+- Limit tool calls in a `PreToolUse` hook as well: one HTTP request can hold a batch of many `tools/call` messages, and the hook runs for each. Do not key on `session_id`, which is `'default'` for every anonymous caller.
+- Set a body size limit, for example `express.json({ limit: '100kb' })`.
+
+## Shaping the tool list per user
+
+`listTools({ user, tools })`, also a top-level option, runs on every `tools/list` and returns the definitions to send. It may be async, may drop tools and may edit descriptions. It works with or without `publicAccess`.
+
+- `user` is the signed-in user, or `null` for an anonymous caller. For anonymous callers `tools` holds only `publicAccess.listTools`.
+- `tools` is a copy; editing it does not change the registered tools.
+- If the function throws, does not return an array, or returns a tool it was not given, the client gets a JSON-RPC error. The reason is logged, not sent.
+
+**It shapes the list only and is not access control.** A dropped tool can still be called by name. Enforce permissions in the tool or in a `PreToolUse` hook.
 
 ## Standalone login URL (Telegram and other clients)
 
