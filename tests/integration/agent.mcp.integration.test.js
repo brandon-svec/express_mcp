@@ -153,6 +153,12 @@ describe('Agent MCP integration', () => {
       name: 'agent_ask',
       description: 'Ask the agent a question; it can use registered tools and the knowledge base to answer.',
       inputSchema: AGENT_ASK_SCHEMA,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
     });
   });
 

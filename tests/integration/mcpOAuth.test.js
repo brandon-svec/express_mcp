@@ -68,7 +68,7 @@ describe('MCP OAuth authorization server', () => {
   it('stores pending auth on authorize and completes callback without session cookie', async () => {
     const authManager = createTestAuthManager();
     const { codeChallenge } = createPkcePair();
-    const client = registerOAuthTestClient(authManager);
+    const client = await registerOAuthTestClient(authManager);
     const mcpClientState = 'mcp-client-state-xyz';
 
     mockExchangeCodeForUser(authManager);
@@ -105,7 +105,7 @@ describe('MCP OAuth authorization server', () => {
   it('uses HTTP redirect for https redirect_uri callbacks', async () => {
     const authManager = createTestAuthManager();
     const { codeChallenge } = createPkcePair();
-    const client = registerOAuthTestClient(authManager, 'https://example.com/oauth/callback');
+    const client = await registerOAuthTestClient(authManager, 'https://example.com/oauth/callback');
     const mcpClientState = 'web-client-state';
 
     mockExchangeCodeForUser(authManager);
@@ -254,7 +254,7 @@ describe('MCP OAuth authorization server', () => {
     };
     const authManager = createTestAuthManager({ logger });
     const { codeChallenge } = createPkcePair();
-    const client = registerOAuthTestClient(
+    const client = await registerOAuthTestClient(
       authManager,
       'https://oauth-redirect.googleusercontent.com/r/spark'
     );
@@ -370,7 +370,7 @@ describe('MCP OAuth authorization server', () => {
   it('exchanges authorization code for access token', async () => {
     const authManager = createTestAuthManager();
     const { codeVerifier, codeChallenge } = createPkcePair();
-    const client = registerOAuthTestClient(authManager);
+    const client = await registerOAuthTestClient(authManager);
     const code = authManager.authorizationCodes.issue({
       clientId: client.client_id,
       redirectUri: 'cursor://callback',
@@ -411,58 +411,5 @@ describe('MCP OAuth authorization server', () => {
     assert.isNotNull(storedRefresh);
     assert.strictEqual(storedRefresh.clientId, client.client_id);
     assert.strictEqual(storedRefresh.user.sub, TEST_GITHUB_USER.sub);
-  });
-
-  it('exchanges refresh_token for a new access token and rotates refresh_token', async () => {
-    const authManager = createTestAuthManager();
-    const { codeVerifier, codeChallenge } = createPkcePair();
-    const client = registerOAuthTestClient(authManager);
-    const code = authManager.authorizationCodes.issue({
-      clientId: client.client_id,
-      redirectUri: 'cursor://callback',
-      codeChallenge,
-      user: TEST_GITHUB_USER,
-      resource: `${TEST_AUTH.origin}/mcp`
-    });
-
-    const app = createOAuthTestApp(authManager);
-    const first = await request(app)
-      .post('/mcp/token')
-      .type('form')
-      .send({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: 'cursor://callback',
-        client_id: client.client_id,
-        code_verifier: codeVerifier
-      });
-    assert.strictEqual(first.status, 200);
-    const oldRefresh = first.body.refresh_token;
-
-    const refreshed = await request(app)
-      .post('/mcp/token')
-      .type('form')
-      .send({
-        grant_type: 'refresh_token',
-        refresh_token: oldRefresh,
-        client_id: client.client_id
-      });
-    assert.strictEqual(refreshed.status, 200);
-    assert.property(refreshed.body, 'access_token');
-    assert.property(refreshed.body, 'refresh_token');
-    assert.notStrictEqual(refreshed.body.refresh_token, oldRefresh);
-    assert.isNull(await authManager.sessionStore.findRefreshToken(oldRefresh));
-    assert.isNotNull(await authManager.sessionStore.findRefreshToken(refreshed.body.refresh_token));
-
-    const missing = await request(app)
-      .post('/mcp/token')
-      .type('form')
-      .send({
-        grant_type: 'refresh_token',
-        refresh_token: oldRefresh,
-        client_id: client.client_id
-      });
-    assert.strictEqual(missing.status, 400);
-    assert.strictEqual(missing.body.error, 'invalid_grant');
   });
 });

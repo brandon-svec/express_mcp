@@ -9,14 +9,16 @@ import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.
 import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import {
   AuthorizationCodeStore,
+  DEFAULT_OAUTH_CLIENT_TTL_SECONDS,
   DEFAULT_REFRESH_TOKEN_TTL_SECONDS,
   DEFAULT_TRUSTED_REDIRECT_HOSTS,
-  OAuthClientRegistry,
   PendingAuthStore,
   buildAuthorizationRedirectUrl,
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
+  createOAuthClientRecord,
   extractRawQueryParam,
+  findRegistrationLimitError,
   isRedirectUriAllowedByPolicy,
   jwtExpiresInSeconds,
   verifyPkceChallenge
@@ -92,6 +94,31 @@ function missingScopes(granted, required) {
   const set = new Set(granted);
   return required.filter((scope) => !set.has(scope));
 }
+
+/**
+ * Pass a rejected async handler to the host's error handling. Express 5 does this itself;
+ * Express 4, also supported, would leave the request hanging.
+ * @param {(req: import('express').Request, res: import('express').Response) => Promise<unknown>} handler
+ * @returns {import('express').RequestHandler}
+ */
+function asyncHandler(handler) {
+  return async (req, res, next) => {
+    try {
+      await handler(req, res);
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+const REFRESH_TOKEN_STORE_METHODS = [
+  'findRefreshToken',
+  'extendRefreshToken',
+  'deleteRefreshToken',
+  'linkRefreshToken',
+  'findLinkedRefreshToken',
+  'unlinkRefreshToken'
+];
 
 const PROVIDER_META = {
   github: {
@@ -269,7 +296,6 @@ export class AuthManager {
     } else {
       this.idpSealKey = null;
     }
-    this.oauthClients = new OAuthClientRegistry();
     this.authorizationCodes = new AuthorizationCodeStore();
     this.pendingAuthStore = new PendingAuthStore();
   }
@@ -833,16 +859,67 @@ export class AuthManager {
   }
 
   /**
-   * Remove active standalone session for JWT jti (Cursor Bearer sign-out).
+   * End the connection a JWT jti belongs to: its active session and, when it came from the
+   * OAuth token endpoint, its refresh token, so the client cannot renew.
    * @param {string} jti
-   * @returns {Promise<boolean>}
+   * @returns {Promise<boolean>} true when something was removed
    */
   async deactivateVerifiedSessionByJti(jti) {
     if (!jti) {
       throw new Error('jti is required to deactivate a session');
     }
     assertValidSessionId(jti);
-    return this.sessionStore.deactivate(jti);
+    const refreshToken = await this._findLinkedRefreshToken(jti);
+    // The refresh token goes first: without it no access token of this connection is accepted,
+    // including one that a renewal in progress is about to issue.
+    const refreshDeleted = refreshToken
+      ? await this.sessionStore.deleteRefreshToken(refreshToken)
+      : false;
+    const deactivated = await this.sessionStore.deactivate(jti);
+    if (refreshToken) {
+      await this.sessionStore.unlinkRefreshToken(jti);
+    }
+    return deactivated || refreshDeleted;
+  }
+
+  /**
+   * @param {string} jti
+   * @returns {Promise<string|null>}
+   * @private
+   */
+  async _findLinkedRefreshToken(jti) {
+    // Issuing tokens requires this method, so a store without it holds no links.
+    if (typeof this.sessionStore.findLinkedRefreshToken !== 'function') {
+      return null;
+    }
+    return this.sessionStore.findLinkedRefreshToken(jti);
+  }
+
+  /**
+   * Whether the connection an access token belongs to was ended. Checking the refresh token
+   * covers every access token issued from it, so a reset cannot miss one from a concurrent renewal.
+   * @param {string} jti
+   * @returns {Promise<boolean>}
+   * @private
+   */
+  async _isConnectionRevoked(jti) {
+    const refreshToken = await this._findLinkedRefreshToken(jti);
+    if (!refreshToken) {
+      return false;
+    }
+    return !(await this.sessionStore.findRefreshToken(refreshToken));
+  }
+
+  /**
+   * @param {string[]} methods
+   * @private
+   */
+  _requireStoreMethods(methods) {
+    for (const method of methods) {
+      if (typeof this.sessionStore[method] !== 'function') {
+        throw new Error(`sessionStore.${method} is required for the OAuth authorization server`);
+      }
+    }
   }
 
   /**
@@ -851,6 +928,15 @@ export class AuthManager {
    */
   _activeSessionTtlSeconds() {
     return parseDurationToSeconds(this.jwtExpiresIn);
+  }
+
+  /**
+   * Access tokens stop working with their refresh token, so it must live at least as long.
+   * @returns {number}
+   * @private
+   */
+  _refreshTokenTtlSeconds() {
+    return Math.max(DEFAULT_REFRESH_TOKEN_TTL_SECONDS, this._activeSessionTtlSeconds());
   }
 
   /**
@@ -1119,7 +1205,7 @@ export class AuthManager {
               throw new InvalidTokenError('JWT payload missing jti claim');
             }
             const active = await this.sessionStore.findActive(payload.jti);
-            if (!active) {
+            if (!active || (await this._isConnectionRevoked(payload.jti))) {
               throw new InvalidTokenError('Session expired or revoked');
             }
             if (typeof payload.exp !== 'number') {
@@ -1262,7 +1348,7 @@ export class AuthManager {
     // Defensive OIDC alias; under mcpPath becomes /mcp/.well-known/openid-configuration
     router.get('/.well-known/openid-configuration', sendAsMetadata);
 
-    router.post('/register', (req, res) => {
+    router.post('/register', asyncHandler(async (req, res) => {
       const { redirect_uris: redirectUris, client_name: clientName, grant_types: grantTypes, response_types: responseTypes } = req.body;
 
       if (!Array.isArray(redirectUris) || redirectUris.length === 0) {
@@ -1277,6 +1363,16 @@ export class AuthManager {
           error: 'invalid_client_metadata',
           error_description: 'client_name is required'
         });
+      }
+
+      const limitError = findRegistrationLimitError({
+        clientName: clientName.trim(),
+        redirectUris,
+        grantTypes,
+        responseTypes
+      });
+      if (limitError) {
+        return res.status(400).json(limitError);
       }
 
       const rejected = redirectUris.filter(
@@ -1304,12 +1400,14 @@ export class AuthManager {
         });
       }
 
-      const record = this.oauthClients.register({
+      this._requireStoreMethods(['storeOAuthClient']);
+      const record = createOAuthClientRecord({
         client_name: clientName.trim(),
         redirect_uris: redirectUris,
         grant_types: grantTypes || ['authorization_code'],
         response_types: responseTypes || ['code']
       });
+      await this.sessionStore.storeOAuthClient(record, DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
 
       this.logger.info?.(
         {
@@ -1321,9 +1419,9 @@ export class AuthManager {
         'MCP OAuth client registered'
       );
       return res.status(201).json(record);
-    });
+    }));
 
-    router.get('/authorize', (req, res) => {
+    router.get('/authorize', asyncHandler(async (req, res) => {
       const {
         client_id: clientId,
         redirect_uri: redirectUri,
@@ -1352,7 +1450,9 @@ export class AuthManager {
       if (typeof rawState !== 'string' || !rawState) {
         return res.status(400).json({ error: 'invalid_request', error_description: 'state is required' });
       }
-      if (!this.oauthClients.isRedirectUriAllowed(clientId, redirectUri)) {
+      this._requireStoreMethods(['findOAuthClient', 'extendOAuthClient']);
+      const client = await this.sessionStore.findOAuthClient(clientId);
+      if (!client || !client.redirect_uris.includes(redirectUri)) {
         return res.status(400).json({ error: 'invalid_request', error_description: 'redirect_uri is not registered for this client' });
       }
 
@@ -1362,6 +1462,8 @@ export class AuthManager {
           error_description: 'resource does not match this server'
         });
       }
+
+      await this.sessionStore.extendOAuthClient(clientId, DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
 
       const mcpAuthPending = {
         client_id: clientId,
@@ -1387,9 +1489,9 @@ export class AuthManager {
         requireProviderChoice: true
       });
       return res.redirect(`${this.authPath}/login?pending=${idpState}`);
-    });
+    }));
 
-    router.post('/token', async (req, res) => {
+    router.post('/token', asyncHandler(async (req, res) => {
       const {
         grant_type: grantType,
         code,
@@ -1443,7 +1545,35 @@ export class AuthManager {
           error_description: 'Failed to persist access token session'
         });
       }
+    }));
+  }
+
+  /**
+   * Issue an access token that belongs to a refresh token, and persist its session.
+   * @param {Object} user
+   * @param {string} clientId
+   * @param {string} refreshToken
+   * @returns {Promise<{ jti: string, tokens: { access_token: string, token_type: string, expires_in: number, refresh_token: string } }>}
+   * @private
+   */
+  async _issueLinkedAccessToken(user, clientId, refreshToken) {
+    const accessToken = this.issueJwt(user);
+    const { jti } = this.verifyJwt(accessToken);
+    // Link before activating, so there is never an active session that a reset could not trace.
+    await this.sessionStore.linkRefreshToken(jti, refreshToken, this._activeSessionTtlSeconds());
+    await this.persistAccessTokenSession(accessToken, {
+      oauth_client_id: clientId,
+      oauth_sub: user.sub
     });
+    return {
+      jti,
+      tokens: {
+        access_token: accessToken,
+        token_type: 'Bearer',
+        expires_in: jwtExpiresInSeconds(accessToken),
+        refresh_token: refreshToken
+      }
+    };
   }
 
   /**
@@ -1460,33 +1590,20 @@ export class AuthManager {
     if (typeof clientId !== 'string' || !clientId) {
       throw new Error('clientId is required to issue tokens');
     }
-    if (typeof this.sessionStore.storeRefreshToken !== 'function') {
-      throw new Error('sessionStore.storeRefreshToken is required for OAuth refresh tokens');
-    }
-
-    const accessToken = this.issueJwt(user);
-    await this.persistAccessTokenSession(accessToken, {
-      oauth_client_id: clientId,
-      oauth_sub: user.sub
-    });
+    this._requireStoreMethods(['storeRefreshToken', ...REFRESH_TOKEN_STORE_METHODS]);
 
     const refreshToken = randomBytes(32).toString('base64url');
+    const { tokens } = await this._issueLinkedAccessToken(user, clientId, refreshToken);
     await this.sessionStore.storeRefreshToken(
       refreshToken,
       { user, clientId },
-      DEFAULT_REFRESH_TOKEN_TTL_SECONDS
+      this._refreshTokenTtlSeconds()
     );
-
-    return {
-      access_token: accessToken,
-      token_type: 'Bearer',
-      expires_in: jwtExpiresInSeconds(accessToken),
-      refresh_token: refreshToken
-    };
+    return tokens;
   }
 
   /**
-   * Handle grant_type=refresh_token.
+   * Handle grant_type=refresh_token. The client keeps the same refresh token, whose lifetime restarts.
    * @param {import('express').Request} _req
    * @param {import('express').Response} res
    * @param {{ refreshToken: unknown, clientId: unknown }} params
@@ -1500,9 +1617,7 @@ export class AuthManager {
     if (typeof clientId !== 'string' || !clientId) {
       return res.status(400).json({ error: 'invalid_request', error_description: 'client_id is required' });
     }
-    if (typeof this.sessionStore.findRefreshToken !== 'function' || typeof this.sessionStore.deleteRefreshToken !== 'function') {
-      throw new Error('sessionStore refresh token methods are required');
-    }
+    this._requireStoreMethods([...REFRESH_TOKEN_STORE_METHODS, 'extendOAuthClient']);
 
     const stored = await this.sessionStore.findRefreshToken(refreshToken);
     if (!stored) {
@@ -1512,10 +1627,24 @@ export class AuthManager {
       return res.status(400).json({ error: 'invalid_grant', error_description: 'Refresh token does not match client' });
     }
 
-    await this.sessionStore.deleteRefreshToken(refreshToken);
+    if (!(await this._isUserAuthorized(stored.user))) {
+      this.logger.warn?.(userLogFields(stored.user), 'Token renewal denied (not authorized)');
+      await this.sessionStore.deleteRefreshToken(refreshToken);
+      return res.status(400).json({ error: 'invalid_grant', error_description: 'User is no longer authorized' });
+    }
 
     try {
-      const tokens = await this._issueAccessAndRefreshTokens(stored.user, clientId);
+      const { jti, tokens } = await this._issueLinkedAccessToken(stored.user, clientId, refreshToken);
+      // Extend rather than store again: storing could restore a token revoked since it was read.
+      const extended = await this.sessionStore.extendRefreshToken(
+        refreshToken,
+        this._refreshTokenTtlSeconds()
+      );
+      if (!extended) {
+        await this.deactivateVerifiedSessionByJti(jti);
+        return res.status(400).json({ error: 'invalid_grant', error_description: 'Refresh token is invalid or expired' });
+      }
+      await this.sessionStore.extendOAuthClient(clientId, DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
       return res.json(tokens);
     } catch (persistErr) {
       this.logger.error?.(

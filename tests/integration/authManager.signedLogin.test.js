@@ -267,7 +267,7 @@ describe('AuthManager standalone session login', () => {
       });
       mockExchangeCodeForUser(authManager);
       const { codeChallenge } = createPkcePair();
-      const client = registerOAuthTestClient(authManager);
+      const client = await registerOAuthTestClient(authManager);
       const app = createOAuthTestApp(authManager);
 
       const authorizeRes = await request(app)

@@ -24,6 +24,12 @@ export class GoogleGrantTool extends BaseTool {
         },
         required: ['action'],
         additionalProperties: false
+      },
+      {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true
       }
     );
     this._authManager = authManager;

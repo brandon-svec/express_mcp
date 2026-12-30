@@ -29,11 +29,17 @@ export class SessionTool extends BaseTool {
           action: {
             type: 'string',
             enum: ['who_am_i', 'reset_session'],
-            description: 'who_am_i: return current user identity. reset_session: revoke this session token.'
+            description: 'who_am_i: return current user identity. reset_session: revoke this session and its refresh token.'
           }
         },
         required: ['action'],
         additionalProperties: false
+      },
+      {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false
       }
     );
     this._authManager = authManager;

@@ -1,8 +1,7 @@
 import { assert } from 'chai';
 import {
   DEFAULT_TRUSTED_REDIRECT_HOSTS,
-  isRedirectUriAllowedByPolicy,
-  OAuthClientRegistry
+  isRedirectUriAllowedByPolicy
 } from '../../src/mcpOAuth.js';
 
 describe('DCR redirect URI policy', () => {
@@ -83,28 +82,5 @@ describe('DCR redirect URI policy', () => {
         allowedRedirectUris: ['https://app.example/cb']
       })
     );
-  });
-
-  it('OAuthClientRegistry enforces maxEntries', () => {
-    const registry = new OAuthClientRegistry({ maxEntries: 2 });
-    registry.register({
-      client_name: 'a',
-      redirect_uris: ['cursor://a'],
-      grant_types: ['authorization_code'],
-      response_types: ['code']
-    });
-    registry.register({
-      client_name: 'b',
-      redirect_uris: ['cursor://b'],
-      grant_types: ['authorization_code'],
-      response_types: ['code']
-    });
-    registry.register({
-      client_name: 'c',
-      redirect_uris: ['cursor://c'],
-      grant_types: ['authorization_code'],
-      response_types: ['code']
-    });
-    assert.strictEqual(registry.clients.size, 2);
   });
 });
