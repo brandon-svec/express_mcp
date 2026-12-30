@@ -1178,6 +1178,17 @@ export class ExpressMcp {
       : [];
 
     /**
+     * @param {{ owner: { user: Object|null, resourcePath: string } }|null|undefined} entry
+     * @param {import('express').Request} req
+     * @returns {Object|null} The live entry when the caller owns it, otherwise null
+     */
+    const ownedEntry = (entry, req) => (
+      entry && ownsMcpTransportSession(entry.owner, req.mcpUser ?? null, this._mcpResourcePath())
+        ? entry
+        : null
+    );
+
+    /**
      * @param {{
      *   sessionId: string,
      *   requestLogger: Object,
@@ -1296,7 +1307,7 @@ export class ExpressMcp {
         sessionId,
         meta: sessionMeta
       });
-      sessionEntry = { transport, mcpServer };
+      sessionEntry = { transport, mcpServer, owner: { user, resourcePath: this._mcpResourcePath() } };
       await mcpServer.connect(transport);
       return sessionEntry;
     };
@@ -1310,12 +1321,12 @@ export class ExpressMcp {
     const recoverSessionEntry = async (sessionId, req, requestLogger) => {
       const existing = sessions.get(sessionId);
       if (existing) {
-        return existing;
+        return ownedEntry(existing, req);
       }
 
       const inFlight = recovering.get(sessionId);
       if (inFlight) {
-        return inFlight;
+        return ownedEntry(await inFlight, req);
       }
 
       const recoveryPromise = (async () => {
@@ -1385,7 +1396,7 @@ export class ExpressMcp {
             return;
           }
         }
-        if (!session) {
+        if (!ownedEntry(session, req)) {
           if (!res.headersSent) {
             res.status(404).json({
               jsonrpc: '2.0',
@@ -1522,12 +1533,13 @@ export class ExpressMcp {
           }
           return;
         }
-        if (!session) {
-          if (!res.headersSent) {
-            res.status(404).end();
-          }
-          return;
+      }
+
+      if (!ownedEntry(session, req)) {
+        if (!res.headersSent) {
+          res.status(404).end();
         }
+        return;
       }
 
       try {
