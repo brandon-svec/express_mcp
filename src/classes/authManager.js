@@ -12,13 +12,16 @@ import {
   DEFAULT_OAUTH_CLIENT_TTL_SECONDS,
   DEFAULT_REFRESH_TOKEN_TTL_SECONDS,
   DEFAULT_TRUSTED_REDIRECT_HOSTS,
+  OAUTH_CLIENT_LIMITS,
   PendingAuthStore,
+  UNUSED_OAUTH_CLIENT_TTL_SECONDS,
   buildAuthorizationRedirectUrl,
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
   createOAuthClientRecord,
   extractRawQueryParam,
   findRegistrationLimitError,
+  isOAuthClientRecordTooLarge,
   isRedirectUriAllowedByPolicy,
   jwtExpiresInSeconds,
   verifyPkceChallenge
@@ -111,7 +114,8 @@ function asyncHandler(handler) {
   };
 }
 
-const REFRESH_TOKEN_STORE_METHODS = [
+const TOKEN_STORE_METHODS = [
+  'extendOAuthClient',
   'findRefreshToken',
   'extendRefreshToken',
   'deleteRefreshToken',
@@ -1407,7 +1411,13 @@ export class AuthManager {
         grant_types: grantTypes || ['authorization_code'],
         response_types: responseTypes || ['code']
       });
-      await this.sessionStore.storeOAuthClient(record, DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
+      if (isOAuthClientRecordTooLarge(record)) {
+        return res.status(400).json({
+          error: 'invalid_client_metadata',
+          error_description: `Client registration must be at most ${OAUTH_CLIENT_LIMITS.recordBytes} bytes`
+        });
+      }
+      await this.sessionStore.storeOAuthClient(record, UNUSED_OAUTH_CLIENT_TTL_SECONDS);
 
       this.logger.info?.(
         {
@@ -1450,7 +1460,7 @@ export class AuthManager {
       if (typeof rawState !== 'string' || !rawState) {
         return res.status(400).json({ error: 'invalid_request', error_description: 'state is required' });
       }
-      this._requireStoreMethods(['findOAuthClient', 'extendOAuthClient']);
+      this._requireStoreMethods(['findOAuthClient']);
       const client = await this.sessionStore.findOAuthClient(clientId);
       if (!client || !client.redirect_uris.includes(redirectUri)) {
         return res.status(400).json({ error: 'invalid_request', error_description: 'redirect_uri is not registered for this client' });
@@ -1462,8 +1472,6 @@ export class AuthManager {
           error_description: 'resource does not match this server'
         });
       }
-
-      await this.sessionStore.extendOAuthClient(clientId, DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
 
       const mcpAuthPending = {
         client_id: clientId,
@@ -1557,6 +1565,11 @@ export class AuthManager {
    * @private
    */
   async _issueLinkedAccessToken(user, clientId, refreshToken) {
+    // Someone has signed in, so the registration is in use. Extending it before issuing means a
+    // store failure here ends in an error with no tokens issued, rather than losing issued ones.
+    // It may be gone already (false); the connection works without it, so carry on.
+    await this.sessionStore.extendOAuthClient(clientId, DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
+
     const accessToken = this.issueJwt(user);
     const { jti } = this.verifyJwt(accessToken);
     // Link before activating, so there is never an active session that a reset could not trace.
@@ -1590,7 +1603,7 @@ export class AuthManager {
     if (typeof clientId !== 'string' || !clientId) {
       throw new Error('clientId is required to issue tokens');
     }
-    this._requireStoreMethods(['storeRefreshToken', ...REFRESH_TOKEN_STORE_METHODS]);
+    this._requireStoreMethods(['storeRefreshToken', ...TOKEN_STORE_METHODS]);
 
     const refreshToken = randomBytes(32).toString('base64url');
     const { tokens } = await this._issueLinkedAccessToken(user, clientId, refreshToken);
@@ -1617,7 +1630,7 @@ export class AuthManager {
     if (typeof clientId !== 'string' || !clientId) {
       return res.status(400).json({ error: 'invalid_request', error_description: 'client_id is required' });
     }
-    this._requireStoreMethods([...REFRESH_TOKEN_STORE_METHODS, 'extendOAuthClient']);
+    this._requireStoreMethods(TOKEN_STORE_METHODS);
 
     const stored = await this.sessionStore.findRefreshToken(refreshToken);
     if (!stored) {
@@ -1644,7 +1657,6 @@ export class AuthManager {
         await this.deactivateVerifiedSessionByJti(jti);
         return res.status(400).json({ error: 'invalid_grant', error_description: 'Refresh token is invalid or expired' });
       }
-      await this.sessionStore.extendOAuthClient(clientId, DEFAULT_OAUTH_CLIENT_TTL_SECONDS);
       return res.json(tokens);
     } catch (persistErr) {
       this.logger.error?.(

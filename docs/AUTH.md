@@ -357,9 +357,9 @@ When `auth.enabled` is true, `ExpressMcp` sets `requireUser: true` on the intern
 
 ### Registered clients
 
-`POST /register` saves the client in `sessionStore`, and `GET /authorize` reads it from there, so with Redis a registration survives restarts and is shared by all workers. It expires after 90 unused days; each sign-in or renewal restarts that period.
+`POST /register` saves the client in `sessionStore`, and `GET /authorize` reads it from there, so with Redis a registration survives restarts and is shared by all workers. A new registration lasts 7 days. Once someone completes a sign-in with it, it lasts 90 days, restarted by each later sign-in or renewal. Opening `/authorize` alone does not extend it, since that needs no sign-in.
 
-Registration is open to anyone, so **rate limit `POST /register`** in your host app (`{resourcePath}/register`, and `/register` when root aliases are on). One request can store at most 20 redirect URIs of 1024 characters each and a 200-character `client_name`; larger requests get a 400.
+Registration is open to anyone, so **rate limit `POST /register`** in your host app (`{resourcePath}/register`, and `/register` when root aliases are on). The stored record is limited to 4 KB (4096 bytes of UTF-8 JSON). Within that, a request can have at most 20 redirect URIs of 1024 characters each and a 200-character `client_name`. Larger requests get a 400.
 
 If the store fails during `/register` or `/authorize`, the error goes to your Express error handler. It is never reported as an unknown client.
 
@@ -413,7 +413,7 @@ Use `InMemoryStandaloneSessionStore` for local dev or single-process tests. Use 
 | `mcp:session:{jti}` | Access session | With the access token |
 | `mcp:refresh:{token}` | Refresh token | 90 days after the last renewal |
 | `mcp:refresh-by-jti:{jti}` | The refresh token an access session belongs to | With the access token |
-| `mcp:oauth-client:{client_id}` | Registered client | 90 days after the last sign-in or renewal |
+| `mcp:oauth-client:{client_id}` | Registered client, at most 4 KB | 7 days after registration, then 90 days after the last completed sign-in or renewal |
 
 ### Custom session stores
 

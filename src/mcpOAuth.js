@@ -195,7 +195,10 @@ export function buildAuthorizationRedirectUrl(redirectUri, code, rawState) {
 /** Default refresh token lifetime (90 days) for Google Account Linking. */
 export const DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 
-/** How long an unused client registration is kept (90 days); each sign-in or renewal restarts it. */
+/** Lifetime of a new client registration until someone completes a sign-in with it (7 days). */
+export const UNUSED_OAUTH_CLIENT_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** Lifetime of a client registration after each completed sign-in or renewal (90 days). */
 export const DEFAULT_OAUTH_CLIENT_TTL_SECONDS = 90 * 24 * 60 * 60;
 
 /** Registration is open to anyone, so what one request can store is bounded. */
@@ -203,26 +206,19 @@ export const OAUTH_CLIENT_LIMITS = Object.freeze({
   clientNameLength: 200,
   redirectUris: 20,
   redirectUriLength: 1024,
-  typeEntries: 10,
-  typeEntryLength: 100
+  recordBytes: 4096
 });
 
 /**
  * @param {unknown} value
  * @returns {boolean}
  */
-function isBoundedTypeList(value) {
-  return (
-    Array.isArray(value) &&
-    value.length <= OAUTH_CLIENT_LIMITS.typeEntries &&
-    value.every(
-      (entry) => typeof entry === 'string' && entry.length <= OAUTH_CLIENT_LIMITS.typeEntryLength
-    )
-  );
+function isStringList(value) {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
 }
 
 /**
- * Check the size of a client registration request.
+ * Check the fields of a client registration request against the limits.
  * @param {{ clientName: string, redirectUris: unknown[], grantTypes?: unknown, responseTypes?: unknown }} registration
  * @returns {{ error: string, error_description: string }|null} RFC 7591 error body, or null when within limits
  */
@@ -247,10 +243,10 @@ export function findRegistrationLimitError({ clientName, redirectUris, grantType
     };
   }
   for (const [name, value] of [['grant_types', grantTypes], ['response_types', responseTypes]]) {
-    if (value && !isBoundedTypeList(value)) {
+    if (value && !isStringList(value)) {
       return {
         error: 'invalid_client_metadata',
-        error_description: `${name} must be an array of at most ${limits.typeEntries} short strings`
+        error_description: `${name} must be an array of strings`
       };
     }
   }
@@ -272,6 +268,15 @@ export function createOAuthClientRecord(registration) {
     response_types: registration.response_types,
     token_endpoint_auth_method: 'none'
   };
+}
+
+/**
+ * Whether a client record is too large to store, measured as the UTF-8 JSON a store would write.
+ * @param {Object} record
+ * @returns {boolean}
+ */
+export function isOAuthClientRecordTooLarge(record) {
+  return Buffer.byteLength(JSON.stringify(record), 'utf8') > OAUTH_CLIENT_LIMITS.recordBytes;
 }
 
 /**
