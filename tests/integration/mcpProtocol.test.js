@@ -1,12 +1,9 @@
 import { assert } from 'chai';
 import request from 'supertest';
 import express from 'express';
-import { readFileSync } from 'fs';
 import { ExpressMcp, BaseTool, BaseHook } from '../../src/index.js';
 import { DataTypeTestTool } from '../testUtils.js';
 import { getTestExpressMcpOptions, MCP_STREAMABLE_HTTP_ACCEPT, MCP_SESSION_ID_HEADER, createInitializeRequest, createMcpSession, mcpPostWithSession } from '../config.js';
-
-const packageVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 describe('MCP Protocol Functional Tests', () => {
   let app;
@@ -105,8 +102,8 @@ describe('MCP Protocol Functional Tests', () => {
               resources: {}
             },
             serverInfo: {
-              name: '@express-mcp/express-mcp',
-              version: packageVersion
+              name: 'mcp-server',
+              version: '0.0.0'
             }
           },
           id: 1

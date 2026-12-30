@@ -407,7 +407,9 @@ Set `loggerOptions.level` to `trace` to log the exact model request (`contents`,
 
 ```javascript
 const expressMcp = new ExpressMcp({
-  name: 'my-service',           // Instance name (tool prefixing + logger name)
+  name: 'my-service',           // Instance name (tool prefixing, logger name, MCP serverInfo.name)
+  version: '1.4.0',             // Your app's version, reported as MCP serverInfo.version
+  exposeLibraryDetails: false,  // Let visitors tell which library runs the server (default: false)
   description: 'My API docs',   // Appended to knowledge base tool descriptions
   enableKnowledgeBase: true,    // Register kb_* tools (default: true)
   loggerOptions: {
@@ -421,6 +423,25 @@ const expressMcp = new ExpressMcp({
   telemetry: { /* see docs/TELEMETRY.md */ }
 });
 ```
+
+#### Library details
+
+`exposeLibraryDetails` controls whether these details identify the library or name a particular client. They don't by default; set it to `true` for the library-specific values.
+
+| What visitors see | `false` (default) | `true` |
+| --- | --- | --- |
+| MCP `serverInfo.name` when `name` is omitted | `mcp-server` | `@express-mcp/express-mcp` |
+| MCP `serverInfo.version` when `version` is omitted | `0.0.0` | This package's version |
+| `POST /register` error for a rejected `redirect_uris` | `One or more redirect_uris are not allowed by server policy` | Explains the policy and the `auth` options that change it |
+| `POST /auth/google-grant-url` without `auth.googleExtraScopes` | Not mounted (404) | Mounted (400) |
+| `User-Agent` sent to the identity provider | `mcp-oauth-client` | `express-mcp-auth` |
+| Sign-in completion page for custom URI schemes | Refers to "your application" | Refers to Cursor |
+| `kb_get` `id` description | `Document ID or resource URI` | Describes the `kb://` URI and playbook directory |
+| `session` tool message after `reset_session` | Asks to reconnect the MCP client | Asks to reconnect in Cursor |
+
+A `version` you set is always reported, and `/auth/google-grant-url` is always mounted when `auth.googleExtraScopes` is set. Both options throw if invalid: `exposeLibraryDetails` must be a boolean and `version` a non-empty string. Logs and telemetry are not affected.
+
+This covers only the items above. Tool names, such as `kb_search` and `session`, are the same with either setting.
 
 #### Tool name prefixing
 

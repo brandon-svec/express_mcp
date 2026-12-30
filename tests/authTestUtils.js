@@ -77,9 +77,10 @@ export function createTestAuthManager(overrides = {}) {
 
 /**
  * @param {Object} [authOverrides]
+ * @param {Object} [options] - Extra top-level ExpressMcp options
  * @returns {ExpressMcp}
  */
-export function createTestAuthMcp(authOverrides = {}) {
+export function createTestAuthMcp(authOverrides = {}, options = {}) {
   return new ExpressMcp(
     getTestExpressMcpOptions({
       enableKnowledgeBase: false,
@@ -96,7 +97,8 @@ export function createTestAuthMcp(authOverrides = {}) {
         sessionSecret: TEST_AUTH.sessionSecret,
         sessionStore: authOverrides.sessionStore || new InMemoryStandaloneSessionStore(),
         ...authOverrides
-      }
+      },
+      ...options
     })
   );
 }
