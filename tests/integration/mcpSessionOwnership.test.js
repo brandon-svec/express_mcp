@@ -1,3 +1,4 @@
+import { once } from 'events';
 import { assert } from 'chai';
 import request from 'supertest';
 import express from 'express';
@@ -25,16 +26,30 @@ const OTHER_USER = {
 };
 
 describe('MCP transport session ownership', () => {
+  const servers = [];
+
+  afterEach(() => {
+    for (const server of servers.splice(0)) {
+      server.close();
+    }
+  });
+
   /**
+   * Listens on 127.0.0.1 itself: supertest otherwise binds all addresses, and another
+   * local process holding the same port on 127.0.0.1 would receive the request.
+   *
    * @param {ExpressMcp} expressMcp
-   * @returns {import('express').Express}
+   * @returns {Promise<import('http').Server>}
    */
-  function mount(expressMcp) {
+  async function mount(expressMcp) {
     expressMcp.registerTool(new HelloTool());
     const app = express();
     app.use(express.json());
     app.use('/mcp', expressMcp.router());
-    return app;
+    const server = app.listen(0, '127.0.0.1');
+    servers.push(server);
+    await once(server, 'listening');
+    return server;
   }
 
   /**
@@ -43,7 +58,7 @@ describe('MCP transport session ownership', () => {
   async function startOwnedSession() {
     const sessionStore = new InMemoryStandaloneSessionStore();
     const expressMcp = createTestAuthMcp({ sessionStore });
-    const app = mount(expressMcp);
+    const app = await mount(expressMcp);
     const ownerToken = await issueTestJwtWithSession(expressMcp.authManager, TEST_GITHUB_USER);
     const otherToken = await issueTestJwtWithSession(expressMcp.authManager, OTHER_USER);
     const owner = `Bearer ${ownerToken}`;
@@ -53,7 +68,7 @@ describe('MCP transport session ownership', () => {
   }
 
   /**
-   * @param {import('express').Express} app
+   * @param {import('http').Server} app
    * @param {string} sessionId
    * @param {string} [authorization]
    */
@@ -68,7 +83,7 @@ describe('MCP transport session ownership', () => {
    * instead of holding an SSE stream open, so reaching it shows the session was served.
    *
    * @param {'get'|'delete'} method
-   * @param {import('express').Express} app
+   * @param {import('http').Server} app
    * @param {string} sessionId
    * @param {string} [authorization]
    */
@@ -122,7 +137,7 @@ describe('MCP transport session ownership', () => {
     const { app, sessionStore, owner, other, sessionId } = await startOwnedSession();
     await assertServed(app, sessionId, owner);
 
-    const restarted = mount(createTestAuthMcp({ sessionStore }));
+    const restarted = await mount(createTestAuthMcp({ sessionStore }));
     await assertServed(restarted, sessionId, owner);
     assertSessionNotFound(await callHello(restarted, sessionId, other));
     await assertServed(restarted, sessionId, owner);
@@ -130,7 +145,7 @@ describe('MCP transport session ownership', () => {
 
   it('refuses another user who joins the owner\'s in-flight recovery', async () => {
     const { sessionStore, owner, other, sessionId } = await startOwnedSession();
-    const restarted = mount(createTestAuthMcp({ sessionStore }));
+    const restarted = await mount(createTestAuthMcp({ sessionStore }));
 
     const findRecord = sessionStore.findMcpTransportSession.bind(sessionStore);
     let lookups = 0;
@@ -168,7 +183,7 @@ describe('MCP transport session ownership', () => {
   });
 
   it('serves POST, GET and DELETE on live sessions when auth is disabled', async () => {
-    const app = mount(new ExpressMcp(getTestExpressMcpOptions({ enableKnowledgeBase: false })));
+    const app = await mount(new ExpressMcp(getTestExpressMcpOptions({ enableKnowledgeBase: false })));
     const sessionId = await createMcpSession(request(app));
 
     await assertServed(app, sessionId);
