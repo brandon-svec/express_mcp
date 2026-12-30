@@ -34,6 +34,12 @@ import {
   ownsMcpTransportSession,
   replayMcpTransportInitialize,
 } from '../mcpTransportRecovery.js';
+import {
+  hasInitialize,
+  isAnonymousRequest,
+  isPublicBody,
+  normalizePublicAccess,
+} from '../publicAccess.js';
 
 const packageVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -107,6 +113,10 @@ export class ExpressMcp {
    *   Optional host callback that maps the authenticated JWT user to a stable OpenInference
    *   `user.id` for MCP tool spans. When set, the returned id is stamped on session context
    *   (`userId` and `user.id`) before tools run. JWT `sub` remains on the user object for auth.
+   * @param {{ tools: string[], listTools: string[] }} [options.publicAccess] - Let callers without a
+   *   token connect, see `listTools` and call `tools`. Requires auth. The host must rate-limit these calls.
+   * @param {(input: { user: object|null, tools: object[] }) => (object[]|Promise<object[]>)} [options.listTools]
+   *   Shapes each `tools/list` result: may drop tools or edit descriptions. Not access control.
    */
   constructor(options = {}) {
     this.options = Object.assign({
@@ -134,6 +144,15 @@ export class ExpressMcp {
     this.resolveUserId = typeof options.resolveUserId === 'function'
       ? options.resolveUserId
       : null;
+
+    if (options.listTools !== undefined && typeof options.listTools !== 'function') {
+      throw new Error('listTools must be a function when provided');
+    }
+    this.listTools = options.listTools ?? null;
+
+    this.publicAccess = normalizePublicAccess(options.publicAccess, {
+      authEnabled: this.options.auth?.enabled === true,
+    });
 
     if (
       options.exposeLibraryDetails !== undefined
@@ -1039,11 +1058,13 @@ export class ExpressMcp {
    *   permissionMode?: string,
    *   sessionId?: string|null,
    *   meta?: Object,
-   * }} [context]
+   *   anonymous?: boolean,
+   * }} [context] - `anonymous` builds a tools-only server limited to `publicAccess.listTools`
    * @returns {import('@modelcontextprotocol/sdk/server/mcp.js').McpServer}
    * @private
    */
   _buildMcpServer(context = {}) {
+    const anonymous = context.anonymous === true;
     const serverName = this.name
       || (this.exposeLibraryDetails ? '@express-mcp/express-mcp' : 'mcp-server');
     const serverVersion = this.version
@@ -1051,7 +1072,7 @@ export class ExpressMcp {
     const serverOptions = {
       capabilities: {
         tools: {},
-        resources: {}
+        ...(anonymous ? {} : { resources: {} })
       }
     };
     const instructionParts = [];
@@ -1087,8 +1108,16 @@ export class ExpressMcp {
       sessionId: context.sessionId ?? null,
       permissionMode: context.permissionMode ?? this.permissionMode,
       meta: context.meta ?? {},
-      recordToolCallToHistory: (params) => this._recordMcpToolCallToHistory(params),
+      visibleTools: anonymous ? this.publicAccess.listTools : null,
+      listTools: this.listTools,
+      // Anonymous callers would all share one history scope, and could grow it without limit.
+      recordToolCallToHistory: anonymous
+        ? undefined
+        : (params) => this._recordMcpToolCallToHistory(params),
     });
+    if (anonymous) {
+      return mcpServer;
+    }
     this.resourceRegistry.registerOnMcpServer(mcpServer, {
       user,
       sessionId: context.sessionId ?? null,
@@ -1161,10 +1190,34 @@ export class ExpressMcp {
   }
 
   /**
-   * Creates an Express router with MCP protocol routes
+   * Whether `publicAccess` lets callers without a token call this tool.
+   * Resolves names the way tools/call does, so both always mean the same tool.
+   * @param {string} toolName - Original or final name
+   * @returns {boolean}
+   * @private
+   */
+  _isPublicTool(toolName) {
+    const finalName = this.toolRegistry.resolveName(toolName);
+    return this.toolRegistry.hasTool(toolName)
+      && this.publicAccess.tools.some((name) => this.toolRegistry.resolveName(name) === finalName);
+  }
+
+  /**
+   * Creates an Express router with MCP protocol routes.
+   * With `publicAccess` set, every tool it names must already be registered.
    * @returns {Router} Express router configured for MCP
    */
   router() {
+    if (this.publicAccess) {
+      const missing = this.publicAccess.listTools.filter((name) => !this.toolRegistry.hasTool(name));
+      if (missing.length > 0) {
+        throw new Error(
+          `publicAccess names tools that are not registered: ${missing.join(', ')}. `
+          + 'Register tools before calling router() or httpRouter().'
+        );
+      }
+    }
+
     const router = Router();
     const sessions = new Map();
     const recovering = new Map();
@@ -1367,6 +1420,73 @@ export class ExpressMcp {
       }
     };
 
+    /**
+     * Serve one POST without a session: a fresh server and transport, closed with the response.
+     * Nothing is stored and SessionStart hooks do not run.
+     *
+     * @param {import('express').Request} req
+     * @param {import('express').Response} res
+     * @param {{ user: Object|null, anonymous: boolean }} caller
+     */
+    const handleSessionless = async (req, res, { user, anonymous }) => {
+      const requestLogger = this.logger.child({
+        requestId: req.body?.id || 'unknown',
+        ...userLogFields(user)
+      });
+      try {
+        const mcpServer = this._buildMcpServer({
+          user,
+          userId: anonymous ? null : await this._resolveSessionUserId(user),
+          anonymous
+        });
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true
+        });
+        transport.onerror = (error) => {
+          requestLogger.error({ error: error.message, stack: error.stack }, 'MCP transport error');
+        };
+        res.once('close', () => {
+          // Also closes the transport and aborts a call the client abandoned.
+          mcpServer.close().catch((error) => {
+            requestLogger.error({ error: error.message, stack: error.stack }, 'MCP server close failed');
+          });
+        });
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } catch (error) {
+        requestLogger.error({ error: error.message, stack: error.stack }, 'MCP request failed');
+        if (!res.headersSent) {
+          res.status(500).json({
+            jsonrpc: '2.0',
+            error: { code: -32603, message: 'Internal server error' },
+            id: req.body?.id ?? null
+          });
+        }
+      }
+    };
+
+    // Runs before the Bearer middleware. Whatever it does not serve goes on to that middleware,
+    // whose 401 challenge is what makes clients start sign-in.
+    const publicPost = (req, res, next) => {
+      if (isAnonymousRequest(req) && isPublicBody(req.body, (name) => this._isPublicTool(name))) {
+        return handleSessionless(req, res, { user: null, anonymous: true });
+      }
+      return next();
+    };
+
+    // Clients read 405 as "no stream here"; a 401 would prompt for sign-in on connect.
+    const publicGet = (req, res, next) => {
+      if (isAnonymousRequest(req)) {
+        return res.status(405).set('Allow', 'POST').json({
+          jsonrpc: '2.0',
+          error: { code: -32000, message: 'Method not allowed.' },
+          id: null
+        });
+      }
+      return next();
+    };
+
     const handlePost = async (req, res) => {
       const requestLogger = this.logger.child({
         requestId: req.body?.id || 'unknown',
@@ -1407,6 +1527,10 @@ export class ExpressMcp {
           return;
         }
         ({ transport } = session);
+      } else if (this.publicAccess && req.body !== undefined && !hasInitialize(req.body)) {
+        // A client that connected anonymously repeats its call right after sign-in, with no session.
+        await handleSessionless(req, res, { user: req.mcpUser, anonymous: false });
+        return;
       } else {
         const newSessionId = randomUUID();
         const headerTraceparent = req.headers['traceparent'] ?? null;
@@ -1558,8 +1682,8 @@ export class ExpressMcp {
       }
     };
 
-    router.post('/', ...protectedMiddleware, handlePost);
-    router.get('/', ...protectedMiddleware, handleSessionRequest);
+    router.post('/', ...(this.publicAccess ? [publicPost] : []), ...protectedMiddleware, handlePost);
+    router.get('/', ...(this.publicAccess ? [publicGet] : []), ...protectedMiddleware, handleSessionRequest);
     router.delete('/', ...protectedMiddleware, handleSessionRequest);
 
     return router;

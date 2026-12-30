@@ -109,6 +109,15 @@ export class ToolRegistry {
   }
 
   /**
+   * Resolve an original or final tool name to the final (prefixed) name.
+   * @param {string} toolName
+   * @returns {string}
+   */
+  resolveName(toolName) {
+    return this.nameMapping.get(toolName) || toolName;
+  }
+
+  /**
    * Resolve a registered tool by original or final (prefixed) name.
    * @param {string} toolName
    * @returns {import('./baseTool.js').BaseTool|null}
@@ -150,6 +159,8 @@ export class ToolRegistry {
    *   sessionId?: string|null,
    *   permissionMode?: string,
    *   meta?: Object,
+   *   visibleTools?: string[]|null,
+   *   listTools?: Function|null,
    *   recordToolCallToHistory?: (params: {
    *     toolName: string,
    *     args: Object,
@@ -167,8 +178,8 @@ export class ToolRegistry {
       tools: {}
     });
 
-    server.setRequestHandler(ListToolsRequestSchema, () => ({
-      tools: this.getToolDefinitions()
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: await this._listTools(context)
     }));
 
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -258,11 +269,51 @@ export class ToolRegistry {
   }
 
   /**
+   * Tool definitions for one caller's tools/list: limited to `visibleTools`, then shaped by the
+   * host's `listTools` callback. Any callback failure is an error, never a full or empty list.
+   * @param {{ user?: Object|null, visibleTools?: string[]|null, listTools?: Function|null }} context
+   * @returns {Promise<Array>}
+   * @private
+   */
+  async _listTools({ user = null, visibleTools = null, listTools = null }) {
+    const definitions = this.getToolDefinitions(visibleTools);
+    if (!listTools) {
+      return definitions;
+    }
+    try {
+      const allowedNames = new Set(definitions.map((definition) => definition.name));
+      // A deep copy, so edits (including to inputSchema) never reach the registered tools.
+      const shaped = await listTools({ user, tools: JSON.parse(JSON.stringify(definitions)) });
+      if (!Array.isArray(shaped)) {
+        throw new Error('listTools must return an array of tool definitions');
+      }
+      for (const definition of shaped) {
+        if (!allowedNames.has(definition?.name)) {
+          throw new Error(`listTools returned a tool it was not given: ${definition?.name}`);
+        }
+      }
+      return shaped;
+    } catch (error) {
+      this.logger?.error?.(
+        { error: error?.message, stack: error?.stack },
+        'listTools callback failed'
+      );
+      throw new McpError(-32603, 'Failed to list tools');
+    }
+  }
+
+  /**
    * Get tool definitions for MCP protocol
+   * @param {string[]|null} [names=null] - Limit to these tools (original or final names); null for all
    * @returns {Array} Array of tool definitions
    */
-  getToolDefinitions() {
-    return this.getTools().map(tool => {
+  getToolDefinitions(names = null) {
+    let tools = this.getTools();
+    if (names) {
+      const finalNames = new Set(names.map((name) => this.resolveName(name)));
+      tools = Array.from(this.tools).filter(([name]) => finalNames.has(name)).map(([, tool]) => tool);
+    }
+    return tools.map(tool => {
       const definition = {
         name: tool.name,
         description: tool.description,
@@ -350,7 +401,7 @@ export class ToolRegistry {
    */
   async executeTool(toolName, args, context) {
     // Use name mapping to find the actual tool name
-    const finalName = this.nameMapping.get(toolName) || toolName;
+    const finalName = this.resolveName(toolName);
     const tool = this.tools.get(finalName);
     const { execution } = context;
     const sessionId = context.sessionId ?? null;

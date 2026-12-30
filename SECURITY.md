@@ -22,6 +22,7 @@ This package mounts routers on **your** Express app. It does not configure CORS,
 
 - Prefer `auth.enabled: true` with an `allowedUsers` allowlist (see [docs/AUTH.md](docs/AUTH.md)).
 - Set body limits on the host (`express.json({ limit: '...' })`) and add rate limiting (e.g. `express-rate-limit`) on MCP and OAuth routes.
+- If you set `publicAccess`, rate-limit anonymous calls yourself, per request and per tool call (see [docs/AUTH.md](docs/AUTH.md#rate-limit-anonymous-calls-yourself)).
 - Configure CORS explicitly if browsers call your endpoints; do not default to `Access-Control-Allow-Origin: *` for authenticated MCP.
 - Validate `Origin` / `Host` when MCP is reachable from browsers (DNS-rebinding guidance in the MCP HTTP transport).
 - Terminate TLS at your reverse proxy or load balancer.
