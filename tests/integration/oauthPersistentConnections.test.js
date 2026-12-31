@@ -9,7 +9,7 @@ import {
 } from '../../src/mcpOAuth.js';
 import { InMemoryStandaloneSessionStore } from '../../src/stores/inMemoryStandaloneSessionStore.js';
 import { RedisStandaloneSessionStore } from '../../src/stores/redisStandaloneSessionStore.js';
-import { SessionTool } from '../../src/tools/session.js';
+import { ResetSessionTool } from '../../src/tools/session.js';
 import {
   createOAuthTestApp,
   createPkcePair,
@@ -98,8 +98,8 @@ async function connect(options = {}) {
       const res = await request(app).post('/mcp').set('Authorization', `Bearer ${accessToken}`).send({});
       return res.status;
     },
-    reset: (accessToken) => new SessionTool(authManager).execute(
-      { action: 'reset_session' },
+    reset: (accessToken) => new ResetSessionTool(authManager).execute(
+      {},
       { user: authManager.verifyJwt(accessToken) }
     )
   };

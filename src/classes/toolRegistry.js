@@ -326,6 +326,9 @@ export class ToolRegistry {
       if (tool.annotations !== undefined) {
         definition.annotations = tool.annotations;
       }
+      if (tool.annotations?.title) {
+        definition.title = tool.annotations.title;
+      }
       return definition;
     });
   }

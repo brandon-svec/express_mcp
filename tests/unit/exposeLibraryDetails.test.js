@@ -1,7 +1,7 @@
 import { assert } from 'chai';
 import { ExpressMcp } from '../../src/index.js';
 import { KnowledgeBaseGetTool } from '../../src/tools/knowledgeBase.js';
-import { SessionTool } from '../../src/tools/session.js';
+import { ResetSessionTool } from '../../src/tools/session.js';
 import { getTestExpressMcpOptions } from '../config.js';
 import { createTestAuthManager, silentTestLogger } from '../authTestUtils.js';
 
@@ -43,11 +43,11 @@ describe('exposeLibraryDetails and version options', () => {
       });
 
       it('sets the reset_session message', async () => {
-        const tool = new SessionTool(
+        const tool = new ResetSessionTool(
           { deactivateVerifiedSessionByJti: async () => true },
           options
         );
-        const result = await tool.execute({ action: 'reset_session' }, { user: { jti: 'j1' } });
+        const result = await tool.execute({}, { user: { jti: 'j1' } });
         assert.equal(
           result.message,
           exposed

@@ -317,14 +317,25 @@ If standalone OAuth succeeds but the user is not authorized, and `forbiddenPageU
 
 `onTokenIssued` is **not** called for the MCP PKCE authorize flow used by Cursor.
 
-## Session tool
+## Session tools
 
-When auth is enabled, `{name}_session` is registered (e.g. `my-service_session`):
+When auth is enabled, two tools are registered (prefixed with `name` when set, e.g. `my-service_session` and `my-service_reset_session`). Reading and changing are separate tools:
 
-| Action | Behavior |
-|--------|----------|
-| `who_am_i` | Returns identity and token `issuedAt` / `expiresAt` from `context.user` |
-| `reset_session` | Deactivates Redis/in-memory standalone session: by `context.hostContext` (Telegram) or by JWT `jti` (Cursor Bearer). For a client that signed in through the OAuth flow this ends the whole connection: the refresh token is deleted and every access token issued from it stops working |
+| Tool | Arguments | Annotations | Behavior |
+|------|-----------|-------------|----------|
+| `session` | `{ "action": "who_am_i" }` | read-only | Returns identity and token `issuedAt` / `expiresAt` from `context.user` |
+| `reset_session` | none | destructive | Deactivates Redis/in-memory standalone session: by `context.hostContext` (Telegram) or by JWT `jti` (Cursor Bearer). For a client that signed in through the OAuth flow this ends the whole connection: the refresh token is deleted and every access token issued from it stops working |
+
+Neither tool is offered to the built-in agent.
+
+### Upgrading from 0.25 (breaking change)
+
+`reset_session` was an action of `session`; it is now its own tool. A `session` call with `"action": "reset_session"` is refused as invalid arguments and changes nothing. It is not forwarded.
+
+- **Clients and host code** that sign out must call `reset_session` (with the prefix, if any) with no arguments. Clients that cached the tool list need to fetch it again.
+- **Hooks** that matched on the `session` tool name or on `tool_input.action` to control sign-out must match `reset_session`. `session` is no longer destructive, so `PermissionRequest` hooks no longer run for it because of `destructiveHint`.
+- **Tool lists** in your host app (`publicAccess`, `listTools` filters, client allowlists) need `reset_session` added where it should appear.
+- A custom tool named `reset_session` now collides with the built-in one and fails to register.
 
 On the HTTP MCP path, `context.user` comes from Bearer middleware. Host apps that call `Agent.processMessage` in-process must pass `{ user }` themselves (see below).
 

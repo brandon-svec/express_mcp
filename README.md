@@ -199,14 +199,19 @@ expressMcp.registerHook(new BlockDestructiveHook());
 
 Denied PreToolUse/PermissionRequest results return an MCP tool result with `isError: true` (JSON-RPC success) so the LLM can read the policy rejection. Unexpected hook errors fail open unless the hook was constructed with `{ failClosed: true }`.
 
-Built-in tools carry annotations too. `{name}_session` and `{name}_google_grant` have `destructiveHint: true`, so `PermissionRequest` hooks run for them, including for read-only actions such as `who_am_i`.
+A tool's `annotations.title` is also sent as its top-level `title` in `tools/list`, so clients that read either place show the same name. A tool without one has no `title`.
 
-| Tool | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
-| --- | --- | --- | --- | --- |
-| `kb_search`, `kb_list`, `kb_get` | true | false | true | false |
-| `session` | false | true | false | false |
-| `google_grant` | false | true | false | true |
-| `agent_ask` | false | false | false | true |
+Built-in tools carry titles and annotations too. `{name}_reset_session` and `{name}_google_grant` have `destructiveHint: true`, so `PermissionRequest` hooks run for them, including for read-only actions such as `google_grant` `status`.
+
+| Tool | Title | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+| --- | --- | --- | --- | --- | --- |
+| `kb_search` | Search documents | true | false | true | false |
+| `kb_list` | List documents | true | false | true | false |
+| `kb_get` | Read a document | true | false | true | false |
+| `session` | Who am I | true | false | true | false |
+| `reset_session` | Sign out this connection | false | true | false | false |
+| `google_grant` | Manage Google access | false | true | false | true |
+| `agent_ask` | Ask the assistant | false | false | false | true |
 
 ## Authentication (OAuth SSO)
 
@@ -486,11 +491,11 @@ const expressMcp = new ExpressMcp({
 | `User-Agent` sent to the identity provider | `mcp-oauth-client` | `express-mcp-auth` |
 | Sign-in completion page for custom URI schemes | Refers to "your application" | Refers to Cursor |
 | `kb_get` `id` description | `Document ID or resource URI` | Describes the `kb://` URI and playbook directory |
-| `session` tool message after `reset_session` | Asks to reconnect the MCP client | Asks to reconnect in Cursor |
+| `reset_session` tool message | Asks to reconnect the MCP client | Asks to reconnect in Cursor |
 
 A `version` you set is always reported, and `/auth/google-grant-url` is always mounted when `auth.googleExtraScopes` is set. Both options throw if invalid: `exposeLibraryDetails` must be a boolean and `version` a non-empty string. Logs and telemetry are not affected.
 
-This covers only the items above. Tool names, such as `kb_search` and `session`, are the same with either setting.
+This covers only the items above. Tool names, such as `kb_search` and `session`, and tool titles are the same with either setting.
 
 #### Tool name prefixing
 

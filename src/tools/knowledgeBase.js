@@ -4,8 +4,9 @@ import { BaseTool } from '../classes/baseTool.js';
  * Base class for knowledge base tools with shared functionality
  */
 class BaseKnowledgeBaseTool extends BaseTool {
-  constructor(name, description, knowledgeBase) {
+  constructor(name, title, description, knowledgeBase) {
     super(name, description, undefined, {
+      title,
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -56,7 +57,7 @@ class BaseKnowledgeBaseTool extends BaseTool {
 export class KnowledgeBaseSearchTool extends BaseKnowledgeBaseTool {
   constructor(knowledgeBase) {
     const baseDescription = 'Search documents in the knowledge base';
-    super('kb_search', baseDescription, knowledgeBase);
+    super('kb_search', 'Search documents', baseDescription, knowledgeBase);
     this.inputSchema = {
       type: 'object',
       properties: {
@@ -118,7 +119,7 @@ export class KnowledgeBaseSearchTool extends BaseKnowledgeBaseTool {
 export class KnowledgeBaseListTool extends BaseKnowledgeBaseTool {
   constructor(knowledgeBase) {
     const baseDescription = 'List documents in the knowledge base';
-    super('kb_list', baseDescription, knowledgeBase);
+    super('kb_list', 'List documents', baseDescription, knowledgeBase);
     this.inputSchema = {
       type: 'object',
       properties: {
@@ -161,7 +162,7 @@ export class KnowledgeBaseGetTool extends BaseKnowledgeBaseTool {
    */
   constructor(knowledgeBase, { exposeLibraryDetails = false } = {}) {
     const baseDescription = 'Get a specific document from the knowledge base';
-    super('kb_get', baseDescription, knowledgeBase);
+    super('kb_get', 'Read a document', baseDescription, knowledgeBase);
     this.inputSchema = {
       type: 'object',
       properties: {

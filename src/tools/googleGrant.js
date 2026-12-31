@@ -26,6 +26,7 @@ export class GoogleGrantTool extends BaseTool {
         additionalProperties: false
       },
       {
+        title: 'Manage Google access',
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,

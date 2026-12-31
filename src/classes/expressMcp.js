@@ -18,7 +18,7 @@ import {
   KnowledgeBaseListTool,
   KnowledgeBaseGetTool
 } from '../tools/knowledgeBase.js';
-import { SessionTool } from '../tools/session.js';
+import { ResetSessionTool, SessionTool } from '../tools/session.js';
 import { GoogleGrantTool } from '../tools/googleGrant.js';
 import { Agent } from '../agents/agent.js';
 import { buildDomainExpertManifest } from '../agents/manifest.js';
@@ -226,7 +226,8 @@ export class ExpressMcp {
     this.enabledAuthProviders = [];
     if (this.options.auth?.enabled) {
       this._initializeAuth();
-      this.toolRegistry.register(new SessionTool(this.authManager, {
+      this.toolRegistry.register(new SessionTool(), this.name);
+      this.toolRegistry.register(new ResetSessionTool(this.authManager, {
         exposeLibraryDetails: this.exposeLibraryDetails,
       }), this.name);
       if (
@@ -335,8 +336,10 @@ export class ExpressMcp {
 
     const excludeTools = new Set(exposeTool ? ['agent_ask'] : []);
     excludeTools.add('session');
+    excludeTools.add('reset_session');
     if (this.name) {
       excludeTools.add(`${this.name}_session`);
+      excludeTools.add(`${this.name}_reset_session`);
       if (exposeTool) {
         excludeTools.add(`${this.name}_agent_ask`);
       }
