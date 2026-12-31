@@ -12,38 +12,33 @@ function jwtTimestampToIso(unixSeconds) {
 }
 
 /**
- * Session management tool when auth is enabled.
+ * Reports who is signed in. Registered when auth is enabled.
  */
 export class SessionTool extends BaseTool {
-  /**
-   * @param {import('../classes/authManager.js').AuthManager} authManager
-   * @param {{ exposeLibraryDetails?: boolean }} [options]
-   */
-  constructor(authManager, { exposeLibraryDetails = false } = {}) {
+  constructor() {
     super(
       'session',
-      'Session management: who_am_i returns the current authenticated user with token issuedAt and expiresAt; reset_session invalidates this token and forces re-authentication.',
+      'who_am_i returns the current authenticated user with token issuedAt and expiresAt. It changes nothing; use reset_session to end the session.',
       {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['who_am_i', 'reset_session'],
-            description: 'who_am_i: return current user identity. reset_session: revoke this session and its refresh token.'
+            enum: ['who_am_i'],
+            description: 'who_am_i: return current user identity.'
           }
         },
         required: ['action'],
         additionalProperties: false
       },
       {
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: false,
+        title: 'Who am I',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
         openWorldHint: false
       }
     );
-    this._authManager = authManager;
-    this._exposeLibraryDetails = exposeLibraryDetails === true;
   }
 
   async execute(args, context) {
@@ -70,41 +65,71 @@ export class SessionTool extends BaseTool {
       };
     }
 
-    if (args.action === 'reset_session') {
-      const hostContext = context?.hostContext;
-      const jti = context?.user?.jti;
-      if (hostContext && typeof hostContext === 'object' && !Array.isArray(hostContext)) {
-        const standaloneDeactivated = await this._authManager.deactivateVerifiedSessionByContext(hostContext);
-        if (typeof hostContext.telegram_chat_id === 'string' && hostContext.telegram_chat_id) {
-          if (jti) {
-            await this._authManager.deactivateVerifiedSessionByJti(jti);
-          }
-          return {
-            standaloneDeactivated,
-            message: standaloneDeactivated
-              ? 'Telegram sign-in cleared. Send another message to receive a new sign-in link.'
-              : 'No active Telegram sign-in session was found.',
-          };
-        }
-      }
+    throw new Error(`Unknown action: ${args.action}`);
+  }
+}
 
-      if (!jti) {
+/**
+ * Ends the current session. Registered when auth is enabled.
+ */
+export class ResetSessionTool extends BaseTool {
+  /**
+   * @param {import('../classes/authManager.js').AuthManager} authManager
+   * @param {{ exposeLibraryDetails?: boolean }} [options]
+   */
+  constructor(authManager, { exposeLibraryDetails = false } = {}) {
+    super(
+      'reset_session',
+      'Sign out: revokes the current session and its refresh token, so the client must authenticate again.',
+      {
+        type: 'object',
+        properties: {},
+        additionalProperties: false
+      },
+      {
+        title: 'Sign out this connection',
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    );
+    this._authManager = authManager;
+    this._exposeLibraryDetails = exposeLibraryDetails === true;
+  }
+
+  async execute(_args, context) {
+    const hostContext = context?.hostContext;
+    const jti = context?.user?.jti;
+    if (hostContext && typeof hostContext === 'object' && !Array.isArray(hostContext)) {
+      const standaloneDeactivated = await this._authManager.deactivateVerifiedSessionByContext(hostContext);
+      if (typeof hostContext.telegram_chat_id === 'string' && hostContext.telegram_chat_id) {
+        if (jti) {
+          await this._authManager.deactivateVerifiedSessionByJti(jti);
+        }
         return {
-          revoked: false,
-          error: 'No jti in current session token; cannot deactivate.',
+          standaloneDeactivated,
+          message: standaloneDeactivated
+            ? 'Telegram sign-in cleared. Send another message to receive a new sign-in link.'
+            : 'No active Telegram sign-in session was found.',
         };
       }
+    }
 
-      const revoked = await this._authManager.deactivateVerifiedSessionByJti(jti);
-      const clearedMessage = this._exposeLibraryDetails
-        ? 'Session cleared. Reconnect your MCP server in Cursor to re-authenticate.'
-        : 'Session cleared. Reconnect your MCP client to re-authenticate.';
+    if (!jti) {
       return {
-        revoked,
-        message: revoked ? clearedMessage : 'No active session found for this token.',
+        revoked: false,
+        error: 'No jti in current session token; cannot deactivate.',
       };
     }
 
-    throw new Error(`Unknown action: ${args.action}`);
+    const revoked = await this._authManager.deactivateVerifiedSessionByJti(jti);
+    const clearedMessage = this._exposeLibraryDetails
+      ? 'Session cleared. Reconnect your MCP server in Cursor to re-authenticate.'
+      : 'Session cleared. Reconnect your MCP client to re-authenticate.';
+    return {
+      revoked,
+      message: revoked ? clearedMessage : 'No active session found for this token.',
+    };
   }
 }

@@ -254,6 +254,18 @@ describe('BaseTool', () => {
       assert.deepStrictEqual(tool.getDefinition().annotations, annotations);
     });
 
+    it('should send annotations.title as the top-level title too', () => {
+      const tool = new BaseTool('test-tool', 'Test description', undefined, { title: 'Hello' });
+      assert.strictEqual(tool.getDefinition().title, 'Hello');
+    });
+
+    it('should omit the title key when annotations have no title', () => {
+      for (const annotations of [undefined, { readOnlyHint: true }, { title: '' }]) {
+        const tool = new BaseTool('test-tool', 'Test description', undefined, annotations);
+        assert.notProperty(tool.getDefinition(), 'title');
+      }
+    });
+
     it('should omit annotations from definition when not set', () => {
       const tool = new BaseTool('test-tool', 'Test description');
       assert.isUndefined(tool.annotations);

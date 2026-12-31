@@ -294,7 +294,7 @@ describe('publicAccess and listTools over HTTP', () => {
       assert.notProperty(res.headers, MCP_SESSION_ID_HEADER);
       assert.deepEqual(sessionStore.saved, []);
       assert.deepEqual(hook.calls.map((call) => call.event), ['PreToolUse', 'PostToolUse']);
-      assert.includeMembers(names(await list(app, { authorization })), ['open', 'secret', 'hidden', 'session']);
+      assert.includeMembers(names(await list(app, { authorization })), ['open', 'secret', 'hidden', 'session', 'reset_session']);
     });
 
     it('still get a stored session from initialize', async () => {
@@ -331,7 +331,7 @@ describe('publicAccess and listTools over HTTP', () => {
       for (const { user, names: given } of seen.slice(1)) {
         assert.strictEqual(user.sub, 'gh:1');
         assert.strictEqual(user.id, 'host-1');
-        assert.sameMembers(given, ['session', 'open', 'secret', 'hidden']);
+        assert.sameMembers(given, ['session', 'reset_session', 'open', 'secret', 'hidden']);
       }
       assert.lengthOf(seen, 3);
     });

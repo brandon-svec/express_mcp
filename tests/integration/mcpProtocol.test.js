@@ -802,6 +802,7 @@ describe('MCP Protocol Hook Integration', () => {
       .send({ jsonrpc: '2.0', method: 'tools/list', id: 2 });
     const echoDef = listRes.body.result.tools.find((t) => t.name === 'echo');
     assert.deepStrictEqual(echoDef.annotations, { title: 'Echo', readOnlyHint: true });
+    assert.strictEqual(echoDef.title, 'Echo');
 
     const allowRes = await mcpPostWithSession(baseAgent, sessionId, '/mcp')
       .set('traceparent', '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01')

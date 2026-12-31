@@ -309,7 +309,7 @@ describe('MCP Auth Middleware', () => {
 
     const resetRes = await mcpPostWithSession(baseAgent, sessionId)
       .set('Authorization', `Bearer ${token}`)
-      .send(createToolCallRequest('session', { action: 'reset_session' }, 11));
+      .send(createToolCallRequest('reset_session', {}, 11));
 
     assert.strictEqual(resetRes.status, 200);
     const resetParsed = JSON.parse(resetRes.body.result.content[0].text);
@@ -320,6 +320,49 @@ describe('MCP Auth Middleware', () => {
       .send(createMcpRequest('tools/list', {}, 12));
 
     assert.strictEqual(afterRes.status, 401);
+  });
+
+  it('refuses reset_session sent to the session tool and changes nothing', async () => {
+    expressMcp = createTestAuthMcp();
+    app = express();
+    app.use(express.json());
+    app.use('/mcp', expressMcp.router());
+
+    const token = await issueTestJwtWithSession(expressMcp.authManager, {
+      sub: 'gh:6',
+      login: 'staleclient',
+      name: 'Stale',
+      email: 'stale@example.com',
+      provider: 'github'
+    });
+    const deactivated = [];
+    for (const method of ['deactivateVerifiedSessionByJti', 'deactivateVerifiedSessionByContext']) {
+      expressMcp.authManager[method] = async () => {
+        deactivated.push(method);
+        return true;
+      };
+    }
+
+    const baseAgent = request(app);
+    const sessionId = await createMcpSession(baseAgent, '/mcp', {
+      authorization: `Bearer ${token}`
+    });
+
+    const oldRes = await mcpPostWithSession(baseAgent, sessionId)
+      .set('Authorization', `Bearer ${token}`)
+      .send(createToolCallRequest('session', { action: 'reset_session' }, 11));
+
+    assert.strictEqual(oldRes.status, 200);
+    assert.strictEqual(oldRes.body.error.code, -32602);
+    assert.match(oldRes.body.error.message, /allowed values/);
+    assert.deepStrictEqual(deactivated, []);
+
+    const afterRes = await mcpPostWithSession(baseAgent, sessionId)
+      .set('Authorization', `Bearer ${token}`)
+      .send(createToolCallRequest('session', { action: 'who_am_i' }, 12));
+
+    assert.strictEqual(afterRes.status, 200);
+    assert.strictEqual(JSON.parse(afterRes.body.result.content[0].text).authenticated, true);
   });
 });
 

@@ -10,7 +10,8 @@ export class BaseTool {
    * @param {string} description
    * @param {Object} [inputSchema]
    * @param {Object} [annotations] - Optional MCP ToolAnnotations
-   *   ({ title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint })
+   *   ({ title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint }).
+   *   A title is also sent as the tool's top-level `title`.
    */
   constructor(name, description, inputSchema, annotations) {
     // Validate required parameters
@@ -62,6 +63,9 @@ export class BaseTool {
     };
     if (this.annotations !== undefined) {
       definition.annotations = this.annotations;
+    }
+    if (this.annotations?.title) {
+      definition.title = this.annotations.title;
     }
     return definition;
   }

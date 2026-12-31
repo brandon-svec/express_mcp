@@ -63,6 +63,7 @@ export class AgentTool extends BaseTool {
         additionalProperties: false,
       },
       {
+        title: 'Ask the assistant',
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
