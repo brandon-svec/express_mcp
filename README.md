@@ -2,14 +2,14 @@
 
 Mount the [Model Context Protocol](https://modelcontextprotocol.io/) on any Express app so AI clients (Cursor, Claude, Gemini Spark Connected Apps, and other MCP-compatible tools) can agentically interact with your pre-existing API server without standing up a separate MCP server.
 
-Register tools against your existing business logic, optionally add OAuth SSO (GitHub/Google), a FlexSearch knowledge base, and an in-process LLM agent. This package ships **routers and middleware only**; your host Express app remains in control of TLS, CORS, body parsers, and rate limits.
+Register tools against your existing business logic, optionally add OAuth SSO (GitHub/Google/Apple), a FlexSearch knowledge base, and an in-process LLM agent. This package ships **routers and middleware only**; your host Express app remains in control of TLS, CORS, body parsers, and rate limits.
 
 ## Features
 
 - **Drop-in MCP on Express** — Mount JSON-RPC MCP endpoints on the app you already run
 - **Your tools, your data** — Register custom tools that wrap existing APIs and services
 - **CommandTool macros** — Regex/keyword chat triggers for zero-token fast-path tools, prompt macros with tool constraints, and hybrid prefetch + LLM analysis
-- **Optional OAuth SSO** — GitHub/Google login, Bearer JWTs, PKCE, and Dynamic Client Registration for MCP clients
+- **Optional OAuth SSO** — GitHub/Google/Apple login, Bearer JWTs, PKCE, and Dynamic Client Registration for MCP clients
 - **Gemini Spark Connected Apps** — First-class Google Account Linking for Spark: default DCR allowlist for `oauth-redirect*.googleusercontent.com`, wire-encoded `state` echo, and a stable `refresh_token` that survives renewals
 - **Built-in knowledge base** — Full-text document search via FlexSearch (`kb_search`, `kb_list`, `kb_get`) plus MCP resources at `kb://{name|documents}/{id}`
 - **MCP resources** — Expose playbooks/SOPs via `resources/list` and `resources/read` (`BaseResource` / `registerResource`)
@@ -215,7 +215,7 @@ Built-in tools carry titles and annotations too. `{name}_reset_session` and `{na
 
 ## Authentication (OAuth SSO)
 
-Optional GitHub and/or Google login. Users receive a JWT; MCP clients send `Authorization: Bearer <token>` on each request.
+Optional GitHub, Google and/or Apple login. Users receive a JWT; MCP clients send `Authorization: Bearer <token>` on each request.
 
 See **[docs/AUTH.md](docs/AUTH.md)** for the full config reference, env vars, session stores, and OAuth provider setup.
 
@@ -261,6 +261,10 @@ postLoginRedirectUrl: (user, context) =>
 ```
 
 Env vars: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `JWT_SECRET`, `SESSION_SECRET`. Optional: `JWT_EXPIRES_IN`, `AUTH_ALLOWED_USERS`, `OAUTH_CALLBACK_URL`.
+
+### Sign in with Apple
+
+Add `apple: { clientId, teamId, keyId, privateKey }` to `providers`: the Services ID, Team ID, key ID and the PEM text of the `.p8` key (no environment variables). Register `{baseUrl}/mcp/auth/callback` with Apple as the return URL (`https` only). Apple posts the result to it, and the email may be a private relay address. See [Sign in with Apple](docs/AUTH.md#sign-in-with-apple).
 
 ### Public tools without sign-in
 

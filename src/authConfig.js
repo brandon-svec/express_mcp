@@ -1,4 +1,7 @@
-import { SUPPORTED_OAUTH_PROVIDERS } from './classes/authManager.js';
+import {
+  SUPPORTED_OAUTH_PROVIDERS,
+  checkProviderCredentials
+} from './classes/authManager.js';
 
 /**
  * @param {unknown} value
@@ -141,21 +144,16 @@ export function normalizeAuthProviders(auth) {
       continue;
     }
 
-    const hasClientId =
-      typeof providerConfig.clientId === 'string' && providerConfig.clientId.trim();
-    const hasClientSecret =
-      typeof providerConfig.clientSecret === 'string' &&
-      providerConfig.clientSecret.trim();
+    const { missing, isAbsent } = checkProviderCredentials(name, providerConfig);
 
-    if (hasClientId && hasClientSecret) {
+    if (missing.length === 0) {
       enabledProviders.push(name);
       continue;
     }
 
-    if (hasClientId || hasClientSecret) {
-      const missing = hasClientId ? 'clientSecret' : 'clientId';
+    if (!isAbsent) {
       throw new Error(
-        `Auth enabled but ${name} ${missing} is missing or empty.`
+        `Auth enabled but ${name} ${missing[0]} is missing or empty.`
       );
     }
   }

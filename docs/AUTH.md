@@ -1,6 +1,6 @@
 # MCP OAuth Authentication
 
-Optional GitHub and/or Google SSO for ExpressMcp. Users receive a JWT after login; MCP clients send `Authorization: Bearer <token>` on each request.
+Optional GitHub, Google and/or Apple SSO for ExpressMcp. Users receive a JWT after login; MCP clients send `Authorization: Bearer <token>` on each request.
 
 ## Quick start (plug-and-play)
 
@@ -43,7 +43,7 @@ app.listen(3000);
 | `sessionSecret` | Yes | express-session secret for OAuth handshake only |
 | `jwtExpiresIn` | Yes | JWT lifetime (e.g. `7d`, `1h`) |
 | `allowedUsers` | No | Email/login allowlist; omit or `[]` = any authenticated user |
-| `providers` | Yes | Map of `github` / `google` with `clientId` + `clientSecret` |
+| `providers` | Yes | Map of `github` / `google` with `clientId` + `clientSecret`, and/or `apple` with [its four values](#sign-in-with-apple) |
 | `resourcePath` | No | Default `/mcp`; mount path for MCP + OAuth metadata |
 | `loginStateExpiresIn` | No | TTL for pending standalone login sessions (default `10m`) |
 | `onTokenIssued` | No | `async (user, jwt, context) => {}` after standalone OAuth (not MCP PKCE) |
@@ -130,6 +130,45 @@ await expressMcp.revokeGoogleIdpGrant(user.sub);
 
 **Google Antigravity:** Antigravity’s MCP OAuth callback uses `antigravity.google` (`https://antigravity.google/oauth-callback`). That host is trusted by default for DCR — no `trustedRedirectHosts` config is required. Register only `{baseUrl}/mcp/auth/callback` on your Google Cloud OAuth client; do not put the Antigravity callback URL there.
 
+## Sign in with Apple
+
+```javascript
+providers: {
+  apple: {
+    clientId: 'com.example.web',     // the Services ID
+    teamId: 'TEAM123456',            // your Apple Developer Team ID
+    keyId: 'KEY1234567',             // id of the Sign in with Apple key
+    privateKey: process.env.APPLE_PRIVATE_KEY // the PEM text of the .p8 file, with its line breaks
+  }
+}
+```
+
+| Value | Where it comes from (Apple Developer account) |
+|-------|------------------------------------------------|
+| `clientId` | Identifiers → a **Services ID** (not the App ID) with Sign in with Apple enabled |
+| `teamId` | Membership details |
+| `keyId` | Keys → a key with Sign in with Apple enabled |
+| `privateKey` | The `.p8` file downloaded when that key was created (Apple offers it once) |
+
+Apple is enabled only when all four are set. With none set it is left out; with some set, startup fails and names the missing one. There are no environment variables for Apple in `buildAuthOptionsFromEnv()`: pass it in `auth.providers`. The library signs the client secret Apple expects from these values on each sign-in, so there is no `clientSecret` to create or rotate.
+
+**Return URL.** Register `callbackUrl` (`{baseUrl}{resourcePath}/auth/callback`, for example `https://my-host.example.com/mcp/auth/callback`) on the Services ID, together with its domain. Apple requires `https` and does not accept `localhost`.
+
+**The callback arrives as a `POST`.** Apple requires `response_mode=form_post` when the email is requested, so the library also mounts `POST {authPath}/callback` while Apple is enabled. The post comes from Apple's site, without your `SameSite` cookies, so the route only answers with a page that moves the browser to `GET {authPath}/callback` with `code`, `state`, `error` and `error_description`. Every check runs there. Other posted fields, including Apple's `user` field, are ignored, and a body over 8 KB is refused. If your host app has CSRF protection or an origin check in front of these routes, let this `POST` through.
+
+**The user.** No profile is fetched; the user comes from Apple's identity token, after checking its signature, issuer, audience and expiry:
+
+| Field | Value |
+|-------|-------|
+| `sub` | `apple:<Apple user id>` |
+| `login`, `name` | The email, or the Apple user id when there is none. Apple's token carries no display name |
+| `email` | May be a private relay address (`…@privaterelay.appleid.com`) when the person chose Hide My Email. Sending mail to it requires registering your sending domain with Apple |
+| `email_verified` | As Apple reports it |
+| `is_private_email` | `true` for a relay address. Available to `authorizeUser` and `onTokenIssued` during sign-in, but not a claim in the issued JWT |
+| `avatarUrl` | `null` |
+
+Google extra-scope grants are Google only and do not apply to Apple users.
+
 ### Derived values (normally do not set manually)
 
 - `issuer` = `{baseUrl}{resourcePath}` (e.g. `https://host/mcp`)
@@ -196,7 +235,9 @@ Mount once with `app.use(expressMcp.httpRouter())`:
 | `GET /mcp/auth/login` | Provider picker (or auto-redirect if only one) |
 | `GET /mcp/auth/login/github` | GitHub sign-in |
 | `GET /mcp/auth/login/google` | Google sign-in |
+| `GET /mcp/auth/login/apple` | Apple sign-in |
 | `GET /mcp/auth/callback` | OAuth callback; issues JWT |
+| `POST /mcp/auth/callback` | Apple's form post; passes on to the `GET` callback (mounted only when Apple is enabled) |
 | `GET /mcp/auth/me` | Current user (Bearer token) |
 | `POST /mcp/auth/login-url` | Returns `{ session_id, login_url }` for standalone login (always mounted when auth is enabled; see below) |
 | `POST /mcp` | MCP JSON-RPC (requires Bearer token, except what [`publicAccess`](#public-tools-without-sign-in) allows) |
@@ -281,6 +322,8 @@ Response:
   "login_url": "https://host/mcp/auth/login/google?session_id=550e8400-e29b-41d4-a716-446655440000"
 }
 ```
+
+The body may name a `provider` (`github`, `google` or `apple`); without one, the first enabled provider is used, in that order. Naming a provider that is not enabled is a 400 `invalid_request`.
 
 The login URL does **not** embed a signed JWT. Optional `context` values are stored with the session (string keys and non-empty string values only).
 

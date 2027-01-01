@@ -67,7 +67,7 @@ export class ExpressMcp {
    * @param {string} [options.auth.jwtSecret] - Secret for signing MCP session JWTs
    * @param {string} [options.auth.jwtExpiresIn] - JWT expiry (e.g. `7d`)
    * @param {string} [options.auth.sessionSecret] - express-session secret for OAuth handshake
-   * @param {Object} [options.auth.providers] - { github|google: { clientId, clientSecret } }
+   * @param {Object} [options.auth.providers] - { github|google: { clientId, clientSecret }, apple: { clientId, teamId, keyId, privateKey } }
    * @param {string} [options.auth.provider] - Single-provider shorthand name
    * @param {string} [options.auth.clientId] - Single-provider client ID
    * @param {string} [options.auth.clientSecret] - Single-provider client secret
