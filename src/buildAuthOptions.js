@@ -28,7 +28,7 @@ function requireNonEmptyString(value, label) {
  * @param {string} [input.jwtExpiresIn] - JWT lifetime (e.g. `7d`, `1h`)
  * @param {string[]} [input.allowedUsers] - Optional email/login allowlist; omit or `[]` for open
  * @param {function(Object): (boolean|Promise<boolean>)} [input.authorizeUser] - Optional dynamic user authorization callback
- * @param {Object} [input.providers] - `{ github|google: { clientId, clientSecret } }`
+ * @param {Object} [input.providers] - `{ github|google: { clientId, clientSecret }, apple: { clientId, teamId, keyId, privateKey } }`
  * @param {string} [input.provider] - Single-provider shorthand name
  * @param {string} [input.clientId] - Single-provider client ID
  * @param {string} [input.clientSecret] - Single-provider client secret

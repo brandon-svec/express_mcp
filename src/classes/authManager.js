@@ -2,7 +2,7 @@ import { Router } from 'express';
 import express from 'express';
 import session from 'express-session';
 import jwt from 'jsonwebtoken';
-import { randomBytes, randomUUID } from 'crypto';
+import { createPublicKey, randomBytes, randomUUID } from 'crypto';
 import { isUserAllowed, userLogFields } from '../authz.js';
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
@@ -32,7 +32,7 @@ import { deriveSealKey, seal, unseal } from '../crypto/seal.js';
 import { assertValidSessionId, isUuidV4SessionId, sanitizeHostContext } from '../stores/sessionContext.js';
 import { parseDurationToSeconds } from '../stores/sessionTtl.js';
 
-export const SUPPORTED_OAUTH_PROVIDERS = ['github', 'google'];
+export const SUPPORTED_OAUTH_PROVIDERS = ['github', 'google', 'apple'];
 
 export const GOOGLE_CONTACTS_READONLY_SCOPE =
   'https://www.googleapis.com/auth/contacts.readonly';
@@ -130,6 +130,7 @@ const PROVIDER_META = {
     authorizeUrl: 'https://github.com/login/oauth/authorize',
     tokenUrl: 'https://github.com/login/oauth/access_token',
     userUrl: 'https://api.github.com/user',
+    credentialFields: ['clientId', 'clientSecret'],
     emailsUrl: 'https://api.github.com/user/emails',
     label: 'GitHub'
   },
@@ -138,9 +139,48 @@ const PROVIDER_META = {
     authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
     tokenUrl: 'https://oauth2.googleapis.com/token',
     userUrl: 'https://openidconnect.googleapis.com/v1/userinfo',
+    credentialFields: ['clientId', 'clientSecret'],
     label: 'Google'
+  },
+  // No userUrl: the profile comes from the identity token returned with the access token.
+  apple: {
+    scopes: ['openid', 'email'],
+    authorizeUrl: 'https://appleid.apple.com/auth/authorize',
+    tokenUrl: 'https://appleid.apple.com/auth/token',
+    keysUrl: 'https://appleid.apple.com/auth/keys',
+    credentialFields: ['clientId', 'teamId', 'keyId', 'privateKey'],
+    label: 'Apple'
   }
 };
+
+const APPLE_ISSUER = 'https://appleid.apple.com';
+const APPLE_CLIENT_SECRET_TTL_SECONDS = 5 * 60;
+const APPLE_KEYS_TTL_MS = 60 * 60 * 1000;
+const FORM_POST_CALLBACK_LIMIT_BYTES = 8 * 1024;
+const FORM_POST_CALLBACK_FIELDS = ['code', 'state', 'error', 'error_description'];
+
+/**
+ * Which of a provider's credential fields are not filled in.
+ * @param {string} provider - One of SUPPORTED_OAUTH_PROVIDERS
+ * @param {Object} [config]
+ * @returns {{ missing: string[], isAbsent: boolean }} `isAbsent` when none is filled in
+ */
+export function checkProviderCredentials(provider, config) {
+  const fields = PROVIDER_META[provider].credentialFields;
+  const missing = fields.filter(
+    (field) => typeof config?.[field] !== 'string' || !config[field].trim()
+  );
+  return { missing, isAbsent: missing.length === fields.length };
+}
+
+/**
+ * Apple sends boolean claims either as booleans or as text.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isTrueClaim(value) {
+  return value === true || value === 'true';
+}
 
 /**
  * Normalize provider user profile into a common shape for JWT claims.
@@ -161,6 +201,20 @@ function normalizeUser(provider, profile) {
     };
   }
 
+  if (provider === 'apple') {
+    const email = typeof profile.email === 'string' && profile.email ? profile.email : null;
+    return {
+      sub: `apple:${profile.sub}`,
+      login: email || profile.sub,
+      name: email || profile.sub,
+      email,
+      email_verified: isTrueClaim(profile.email_verified),
+      provider: 'apple',
+      is_private_email: isTrueClaim(profile.is_private_email),
+      avatarUrl: null
+    };
+  }
+
   return {
     sub: `google:${profile.sub}`,
     login: profile.email || profile.sub,
@@ -178,7 +232,8 @@ function normalizeUser(provider, profile) {
 export class AuthManager {
   /**
    * @param {Object} options
-   * @param {Object} options.providers - Map of provider name to { clientId, clientSecret }
+   * @param {Object} options.providers - Map of provider name to { clientId, clientSecret };
+   *   for `apple`, { clientId, teamId, keyId, privateKey }
    * @param {string} options.callbackUrl - Full redirect URI registered with each provider
    * @param {string} options.jwtSecret
    * @param {string} [options.jwtExpiresIn='7d']
@@ -206,8 +261,14 @@ export class AuthManager {
    */
   constructor(options) {
     this.providers = options.providers || {};
-    this.enabledProviders = SUPPORTED_OAUTH_PROVIDERS.filter(
-      (name) => this.providers[name]?.clientId && this.providers[name]?.clientSecret
+    if (this.providers.apple) {
+      const { missing, isAbsent } = checkProviderCredentials('apple', this.providers.apple);
+      if (missing.length > 0 && !isAbsent) {
+        throw new Error(`apple ${missing[0]} is missing or empty.`);
+      }
+    }
+    this.enabledProviders = SUPPORTED_OAUTH_PROVIDERS.filter((name) =>
+      PROVIDER_META[name].credentialFields.every((field) => this.providers[name]?.[field])
     );
 
     if (this.enabledProviders.length === 0) {
@@ -302,11 +363,14 @@ export class AuthManager {
     }
     this.authorizationCodes = new AuthorizationCodeStore();
     this.pendingAuthStore = new PendingAuthStore();
+    /** @type {{ keys: Object[], fetchedAt: number }|null} */
+    this.appleKeysCache = null;
   }
 
   /**
    * @param {string} provider
-   * @returns {{ clientId: string, clientSecret: string, meta: Object }}
+   * @returns {{ clientId: string, clientSecret: string|undefined, meta: Object }} Apple has no
+   *   stored client secret; see _createAppleClientSecret
    */
   _getProviderCredentials(provider) {
     if (!this.enabledProviders.includes(provider)) {
@@ -353,6 +417,12 @@ export class AuthManager {
       state
     });
 
+    if (provider === 'apple') {
+      params.set('response_type', 'code');
+      // Apple requires form_post whenever the email scope is requested.
+      params.set('response_mode', 'form_post');
+    }
+
     if (provider === 'google') {
       params.set('response_type', 'code');
       const accessType = options.accessType === 'offline' ? 'offline' : 'online';
@@ -378,7 +448,10 @@ export class AuthManager {
    */
   async exchangeCodeForUser(provider, code) {
     const tokenResponse = await this._exchangeCodeForToken(provider, code);
-    const profile = await this._fetchUserProfile(provider, tokenResponse.access_token);
+    const profile =
+      provider === 'apple'
+        ? await this._verifyAppleIdToken(tokenResponse.id_token)
+        : await this._fetchUserProfile(provider, tokenResponse.access_token);
     return {
       user: normalizeUser(provider, profile),
       tokenResponse
@@ -396,7 +469,7 @@ export class AuthManager {
 
     const body = new URLSearchParams({
       client_id: clientId,
-      client_secret: clientSecret,
+      client_secret: provider === 'apple' ? this._createAppleClientSecret() : clientSecret,
       code,
       redirect_uri: this.callbackUrl,
       grant_type: 'authorization_code'
@@ -424,6 +497,87 @@ export class AuthManager {
     }
 
     return data;
+  }
+
+  /**
+   * Apple's client secret is a short-lived token signed with the app's private key.
+   * @returns {string}
+   * @private
+   */
+  _createAppleClientSecret() {
+    const { clientId, teamId, keyId, privateKey } = this.providers.apple;
+    return jwt.sign({}, privateKey, {
+      algorithm: 'ES256',
+      keyid: keyId,
+      issuer: teamId,
+      subject: clientId,
+      audience: APPLE_ISSUER,
+      expiresIn: APPLE_CLIENT_SECRET_TTL_SECONDS
+    });
+  }
+
+  /**
+   * Apple's published signing key for a key id. Keys are cached; an unknown id refetches them.
+   * @param {string} kid
+   * @returns {Promise<Object>} JWK
+   * @private
+   */
+  async _findAppleKey(kid) {
+    const cache = this.appleKeysCache;
+    if (cache && Date.now() - cache.fetchedAt < APPLE_KEYS_TTL_MS) {
+      const cached = cache.keys.find((key) => key.kid === kid);
+      if (cached) {
+        return cached;
+      }
+    }
+
+    const response = await fetch(PROVIDER_META.apple.keysUrl, {
+      headers: { Accept: 'application/json' }
+    });
+    if (!response.ok) {
+      throw new Error(`Apple signing keys fetch failed (${response.status})`);
+    }
+    const { keys } = await response.json();
+    if (!Array.isArray(keys)) {
+      throw new Error('Apple signing keys response has no keys');
+    }
+    this.appleKeysCache = { keys, fetchedAt: Date.now() };
+
+    const found = keys.find((key) => key.kid === kid);
+    if (!found) {
+      throw new Error('Apple identity token was signed with an unknown key');
+    }
+    return found;
+  }
+
+  /**
+   * Verify Apple's identity token: signature, issuer, audience and expiry.
+   * @param {unknown} idToken
+   * @returns {Promise<Object>} Claims
+   * @private
+   */
+  async _verifyAppleIdToken(idToken) {
+    if (typeof idToken !== 'string' || !idToken) {
+      throw new Error('Token exchange did not return an id_token');
+    }
+    const kid = jwt.decode(idToken, { complete: true })?.header?.kid;
+    if (typeof kid !== 'string' || !kid) {
+      throw new Error('Apple identity token is malformed');
+    }
+    const key = createPublicKey({ key: await this._findAppleKey(kid), format: 'jwk' });
+    const claims = jwt.verify(idToken, key, {
+      algorithms: ['RS256'],
+      issuer: APPLE_ISSUER,
+      audience: this.providers.apple.clientId
+    });
+    // jsonwebtoken accepts a token with no expiry.
+    if (typeof claims.exp !== 'number') {
+      throw new Error('Apple identity token has no expiry');
+    }
+    if (typeof claims.sub !== 'string' || !claims.sub) {
+      throw new Error('Apple identity token has no subject');
+    }
+    return claims;
   }
 
   /**
@@ -1688,6 +1842,59 @@ export class AuthManager {
   }
 
   /**
+   * `POST` callback for providers that return the result as a form post (Apple). The post comes
+   * from the provider's site, so the browser sends no SameSite cookies with it. Answering with a
+   * page that moves the browser to `GET /callback` restores them, and that route does all the
+   * checks. Nothing is trusted or stored here.
+   * @returns {import('express').RequestHandler[]}
+   * @private
+   */
+  _formPostCallbackHandlers() {
+    const parseForm = express.urlencoded({
+      extended: false,
+      limit: FORM_POST_CALLBACK_LIMIT_BYTES
+    });
+    const reject = (res, status) =>
+      res
+        .status(status)
+        .send('<html><body><h1>Invalid callback</h1><p>The request could not be read.</p></body></html>');
+
+    return [
+      (req, res, next) => {
+        // The parser skips a body that earlier middleware already parsed, so check the size here too.
+        if (Number(req.headers['content-length']) > FORM_POST_CALLBACK_LIMIT_BYTES) {
+          return reject(res, 413);
+        }
+        return parseForm(req, res, (err) => (err ? reject(res, err.status || 400) : next()));
+      },
+      (req, res) => {
+        const params = new URLSearchParams();
+        for (const field of FORM_POST_CALLBACK_FIELDS) {
+          const value = req.body?.[field];
+          if (typeof value === 'string') {
+            params.set(field, value);
+          }
+        }
+        // Relative, so it holds under any mount path.
+        const path = req.path.endsWith('/') ? '../callback' : 'callback';
+        const target = escapeHtml(`${path}?${params.toString()}`);
+        res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0;url=${target}">
+  <title>Signing in</title>
+</head>
+<body>
+  <p><a href="${target}">Continue signing in</a></p>
+</body>
+</html>`);
+      }
+    ];
+  }
+
+  /**
    * Register IdP browser login routes on a router (mount at /auth).
    * @param {import('express').Router} router
    * @private
@@ -1739,10 +1946,14 @@ export class AuthManager {
         });
       }
 
-      const oauthProvider =
-        typeof provider === 'string' && this.enabledProviders.includes(provider)
-          ? provider
-          : this.enabledProviders[0];
+      const isNamed = provider !== undefined && provider !== null && provider !== '';
+      if (isNamed && !this.enabledProviders.includes(provider)) {
+        return res.status(400).json({
+          error: 'invalid_request',
+          error_description: 'provider is not enabled'
+        });
+      }
+      const oauthProvider = isNamed ? provider : this.enabledProviders[0];
 
       const sessionId = randomUUID();
       try {
@@ -1999,6 +2210,10 @@ export class AuthManager {
       }
     });
 
+    if (this.enabledProviders.includes('apple')) {
+      router.post('/callback', ...this._formPostCallbackHandlers());
+    }
+
     // Without extra scopes the route only answers with a library-specific error.
     if (this.googleExtraScopes.length > 0 || this.exposeLibraryDetails) {
       router.post('/google-grant-url', async (req, res) => {
@@ -2059,6 +2274,10 @@ export class AuthManager {
     this.authPath = `${mcpPath}/auth`;
 
     const root = Router();
+    // Ahead of the body parsers and session below, so only its own small parser reads the post.
+    if (this.enabledProviders.includes('apple')) {
+      root.post(`${this.authPath}/callback`, ...this._formPostCallbackHandlers());
+    }
     root.use(express.json());
     root.use(express.urlencoded({ extended: false }));
     root.use(this._sessionMiddleware(sessionOptions));
